@@ -1,0 +1,166 @@
+name: Desktop Release
+
+# 桌面端跨平台构建：Linux x64 与 macOS x64/arm64 必须在各自平台上构建。
+# 智能体运行时由 PyInstaller 生成原生程序，不能交叉编译，因此统一交给 GitHub 托管运行器。
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 上传资产的 GitHub Release 标签（需已存在）
+        required: true
+        default: '2.0.1'
+  push:
+    branches:
+      - 'release/desktop-*'
+
+permissions:
+  contents: write
+
+env:
+  TZ: Asia/Shanghai
+  npm_config_registry: https://registry.npmmirror.com
+  # 不签名也能产出 dmg/zip；正式分发需另行配置证书与公证。
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install desktop dependencies
+        working-directory: PezMax-Desktop
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install agent dependencies
+        working-directory: PezMax-Agent
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements.lock -e '.[build]'
+      - name: Build agent runtime
+        working-directory: PezMax-Desktop
+        run: npm run agent:build
+      - name: Build renderer
+        working-directory: PezMax-Desktop
+        run: npx electron-vite build
+      - name: Package Linux
+        working-directory: PezMax-Desktop
+        run: npx electron-builder --linux AppImage deb --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64
+          path: |
+            PezMax-Desktop/dist/*.AppImage
+            PezMax-Desktop/dist/*.deb
+            PezMax-Desktop/dist/latest-linux.yml
+          if-no-files-found: error
+
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Intel 运行器，产出 x64；Apple Silicon 运行器，产出 arm64。
+          - runner: macos-15-intel
+            arch: x64
+          - runner: macos-15
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install desktop dependencies
+        working-directory: PezMax-Desktop
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install agent dependencies
+        working-directory: PezMax-Agent
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements.lock -e '.[build]'
+      - name: Build agent runtime
+        working-directory: PezMax-Desktop
+        run: npm run agent:build
+      - name: Build renderer
+        working-directory: PezMax-Desktop
+        run: npx electron-vite build
+      - name: Package macOS
+        working-directory: PezMax-Desktop
+        run: npx electron-builder --mac --${{ matrix.arch }} --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-${{ matrix.arch }}
+          path: |
+            PezMax-Desktop/dist/*.dmg
+            PezMax-Desktop/dist/*.zip
+            PezMax-Desktop/dist/*.blockmap
+            PezMax-Desktop/dist/latest-mac.yml
+          if-no-files-found: error
+
+  publish:
+    needs: [linux, mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x64
+          path: assets/linux
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-x64
+          path: assets/mac-x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-arm64
+          path: assets/mac-arm64
+      - name: Merge latest-mac.yml
+        run: |
+          python -m pip install --quiet pyyaml
+          python - <<'PY'
+          import yaml
+          paths = ['assets/mac-x64/latest-mac.yml', 'assets/mac-arm64/latest-mac.yml']
+          metas = []
+          for path in paths:
+              with open(path, encoding='utf-8') as handle:
+                  metas.append(yaml.safe_load(handle))
+          files = []
+          for meta in metas:
+              files.extend(meta.get('files') or [])
+          primary = next(
+              meta for meta in metas
+              if any('arm64' in item.get('url', '') for item in (meta.get('files') or []))
+          )
+          merged = {
+              'version': primary.get('version'),
+              'files': files,
+              'path': primary.get('path'),
+              'sha512': primary.get('sha512'),
+              'releaseDate': max(meta.get('releaseDate', '') for meta in metas),
+          }
+          with open('assets/latest-mac.yml', 'w', encoding='utf-8') as handle:
+              yaml.safe_dump(merged, handle, sort_keys=False, allow_unicode=True)
+          PY
+      - name: Upload assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.inputs.release_tag || '2.0.1' }}
+        run: |
+          gh release upload "$RELEASE_TAG" \
+            assets/linux/*.AppImage assets/linux/*.deb assets/linux/latest-linux.yml \
+            assets/mac-x64/*.dmg assets/mac-x64/*.zip assets/mac-x64/*.blockmap \
+            assets/mac-arm64/*.dmg assets/mac-arm64/*.zip assets/mac-arm64/*.blockmap \
+            assets/latest-mac.yml --clobber

@@ -42,6 +42,9 @@ nsis:
   # 自定义卸载脚本：补充清理 NSIS 默认不覆盖的 electron-updater 缓存目录
   include: build/installer.nsh
 mac:
+  # 同时发布 x64 与 arm64 时文件名必须带架构，否则两个构建会互相覆盖，
+  # 且 electron-updater 依赖文件名中的 arm64 选择对应更新包。
+  artifactName: ${name}-${version}-${arch}.${ext}
   entitlementsInherit: build/entitlements.mac.plist
   extendInfo:
     - NSCameraUsageDescription: Application requests access to the device's camera.
@@ -55,7 +58,7 @@ mac:
       url: https://gh-proxy.com/https://github.com/PezMax/PezMax-Go/releases/latest/download
       channel: latest
 dmg:
-  artifactName: ${name}-${version}.${ext}
+  artifactName: ${name}-${version}-${arch}.${ext}
 linux:
   target:
     - AppImage
