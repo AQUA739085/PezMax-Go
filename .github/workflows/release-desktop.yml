@@ -79,6 +79,7 @@ jobs:
     env:
       # 仓库 .npmrc 的 electron-builder 镜像缺少 dmg-builder 包（404），
       # macOS 打包改用官方 electron-builder-binaries 源。
+      NPM_CONFIG_ELECTRON_BUILDER_BINARIES_MIRROR: https://github.com/electron-userland/electron-builder-binaries/releases/download/
       npm_config_electron_builder_binaries_mirror: https://github.com/electron-userland/electron-builder-binaries/releases/download/
     steps:
       - uses: actions/checkout@v4
