@@ -65,16 +65,8 @@ jobs:
           if-no-files-found: error
 
   mac:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Intel 运行器，产出 x64；Apple Silicon 运行器，产出 arm64。
-          - runner: macos-15-intel
-            arch: x64
-          - runner: macos-15
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
+    # 仅发布 Apple Silicon 版本；Intel Mac 不再作为桌面端发布目标。
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -106,10 +98,10 @@ jobs:
         run: sed -i.bak -e '/electron_builder_binaries_mirror/d' -e '/^electron_mirror=/d' .npmrc
       - name: Package macOS
         working-directory: PezMax-Desktop
-        run: npx electron-builder --mac --${{ matrix.arch }} --publish never
+        run: npx electron-builder --mac --arm64 --publish never
       - uses: actions/upload-artifact@v4
         with:
-          name: mac-${{ matrix.arch }}
+          name: mac-arm64
           path: |
             PezMax-Desktop/dist/*.dmg
             PezMax-Desktop/dist/*.zip
@@ -127,39 +119,8 @@ jobs:
           path: assets/linux
       - uses: actions/download-artifact@v4
         with:
-          name: mac-x64
-          path: assets/mac-x64
-      - uses: actions/download-artifact@v4
-        with:
           name: mac-arm64
           path: assets/mac-arm64
-      - name: Merge latest-mac.yml
-        run: |
-          python -m pip install --quiet pyyaml 2>/dev/null || python -m pip install --quiet --break-system-packages pyyaml
-          python - <<'PY'
-          import yaml
-          paths = ['assets/mac-x64/latest-mac.yml', 'assets/mac-arm64/latest-mac.yml']
-          metas = []
-          for path in paths:
-              with open(path, encoding='utf-8') as handle:
-                  metas.append(yaml.safe_load(handle))
-          files = []
-          for meta in metas:
-              files.extend(meta.get('files') or [])
-          primary = next(
-              meta for meta in metas
-              if any('arm64' in item.get('url', '') for item in (meta.get('files') or []))
-          )
-          merged = {
-              'version': primary.get('version'),
-              'files': files,
-              'path': primary.get('path'),
-              'sha512': primary.get('sha512'),
-              'releaseDate': max(meta.get('releaseDate', '') for meta in metas),
-          }
-          with open('assets/latest-mac.yml', 'w', encoding='utf-8') as handle:
-              yaml.safe_dump(merged, handle, sort_keys=False, allow_unicode=True)
-          PY
       - name: Upload assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -167,6 +128,5 @@ jobs:
         run: |
           gh release upload "$RELEASE_TAG" \
             assets/linux/*.AppImage assets/linux/*.deb assets/linux/latest-linux.yml \
-            assets/mac-x64/*.dmg assets/mac-x64/*.zip assets/mac-x64/*.blockmap \
             assets/mac-arm64/*.dmg assets/mac-arm64/*.zip assets/mac-arm64/*.blockmap \
-            assets/latest-mac.yml --clobber --repo "$GITHUB_REPOSITORY"
+            assets/mac-arm64/latest-mac.yml --clobber --repo "$GITHUB_REPOSITORY"
