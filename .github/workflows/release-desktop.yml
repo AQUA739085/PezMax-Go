@@ -76,10 +76,6 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
-    env:
-      # 仓库 .npmrc 的 electron-builder 镜像缺少 dmg-builder 包（404），
-      # macOS 打包改用官方 electron-builder-binaries 源。
-      NPM_CONFIG_ELECTRON_BUILDER_BINARIES_MIRROR: https://github.com/electron-userland/electron-builder-binaries/releases/download/
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -104,7 +100,10 @@ jobs:
         run: npx electron-vite build
       - name: Use official electron-builder binaries
         working-directory: PezMax-Desktop
-        run: sed -i.bak '/electron_builder_binaries_mirror/d' .npmrc
+        # @electron/get 优先读取 npm_config_electron_mirror，会把 dmg-builder 也指向
+        # npmmirror 的 electron 目录并 404。删除该行后 Electron 仍由 electron-builder.yml
+        # 的 electronDownload.mirror 走镜像，dmg-builder 回落到官方 release 地址。
+        run: sed -i.bak -e '/electron_builder_binaries_mirror/d' -e '/^electron_mirror=/d' .npmrc
       - name: Package macOS
         working-directory: PezMax-Desktop
         run: npx electron-builder --mac --${{ matrix.arch }} --publish never
@@ -136,7 +135,7 @@ jobs:
           path: assets/mac-arm64
       - name: Merge latest-mac.yml
         run: |
-          python -m pip install --quiet pyyaml
+          python -m pip install --quiet pyyaml 2>/dev/null || python -m pip install --quiet --break-system-packages pyyaml
           python - <<'PY'
           import yaml
           paths = ['assets/mac-x64/latest-mac.yml', 'assets/mac-arm64/latest-mac.yml']
