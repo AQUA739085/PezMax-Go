@@ -169,4 +169,4 @@ jobs:
             assets/linux/*.AppImage assets/linux/*.deb assets/linux/latest-linux.yml \
             assets/mac-x64/*.dmg assets/mac-x64/*.zip assets/mac-x64/*.blockmap \
             assets/mac-arm64/*.dmg assets/mac-arm64/*.zip assets/mac-arm64/*.blockmap \
-            assets/latest-mac.yml --clobber
+            assets/latest-mac.yml --clobber --repo "$GITHUB_REPOSITORY"
