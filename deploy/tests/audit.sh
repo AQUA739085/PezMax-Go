@@ -10,11 +10,12 @@
 #   cp .env.example .env && cp k_admin/.env.example k_admin/.env   # once
 #   docker compose --profile app up -d postgres redis minio minio-init
 #   (cd k_admin && go run .) &                                     # backend on 9033
-#   bash deploy/tests/audit.sh
+#   bash deploy/tests/audit.sh [--stop-redis]
 #
 # Options:
 #   --keep          keep disposable users/files/reports in PostgreSQL
-#   --skip-redis    skip the Redis outage probe
+#   --stop-redis    run the Redis outage probe (briefly stops the local Redis
+#                   container; off by default so shared environments are safe)
 #   --skip-manifest skip the public MinIO image manifest probe
 set -uo pipefail
 
@@ -22,12 +23,12 @@ ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 ENV_INFRA="$ROOT_DIR/.env"
 ENV_APP="$ROOT_DIR/k_admin/.env"
 KEEP_DATA=0
-SKIP_REDIS=0
+STOP_REDIS=0
 SKIP_MANIFEST=0
 for arg in "$@"; do
   case "$arg" in
     --keep) KEEP_DATA=1 ;;
-    --skip-redis) SKIP_REDIS=1 ;;
+    --stop-redis) STOP_REDIS=1 ;;
     --skip-manifest) SKIP_MANIFEST=1 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
@@ -37,6 +38,8 @@ if [ ! -f "$ENV_INFRA" ] || [ ! -f "$ENV_APP" ]; then
   echo "missing .env files: copy .env.example and k_admin/.env.example first" >&2
   exit 2
 fi
+# .env files must be shell-safe: quote values containing $, spaces or #.
+# They are sourced below, so unquoted special characters are re-expanded.
 set -a
 # shellcheck disable=SC1090
 . "$ENV_INFRA"
@@ -455,7 +458,7 @@ else
 fi
 # force the precondition to prove the endpoint itself works, then restore
 psql_q "UPDATE ptmj_report SET result = '0' WHERE report_id = $report_id" >/dev/null
-queue_total=$(call GET "/api/exam-file-audit/reported?page=1&pageSize=50" "$ADMIN_TOKEN" "")
+call GET "/api/exam-file-audit/reported?page=1&pageSize=50" "$ADMIN_TOKEN" "" >/dev/null
 queue_total=$(jget data.total)
 if [ "$queue_total" -ge 1 ]; then
   pass REPORT-06 "人工置回待处理举报后 reported 队列可见（total=$queue_total，证明仅状态机不可达）"
@@ -496,8 +499,8 @@ if [ "$rank_ttl" -gt 3600 ] && [ "$tree_ttl" -gt 3600 ]; then
 else
   finding CACHE-03 文档过期 "树/排行缓存键缺失或 TTL 异常" "rank=$rank_ttl tree=$tree_ttl"
 fi
-if [ "$SKIP_REDIS" = 1 ]; then
-  echo "SKIP  CACHE-04 Redis 停机降级抽检（--skip-redis）"
+if [ "$STOP_REDIS" != 1 ]; then
+  echo "SKIP  CACHE-04~08 Redis 停机降级抽检（默认跳过；加 --stop-redis 启用，会短暂停止 $REDIS_CONTAINER）"
 else
   docker stop "$REDIS_CONTAINER" >/dev/null 2>&1 && REDIS_STOPPED=1
   code=$(call GET /datum/user/rank "" "")
