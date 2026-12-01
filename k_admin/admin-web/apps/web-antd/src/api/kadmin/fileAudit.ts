@@ -134,6 +134,8 @@ export function auditReportedFile(input: {
   decision: 'approve' | 'reject';
   reason: string;
   kind?: 'exam' | 'ebook';
+  /** 仅 decision=reject（举报属实）时生效：同时封禁上传者。 */
+  banUser?: boolean;
 }): Promise<void> {
   return request<unknown>(`/api/exam-file-audit/audit`, {
     body: JSON.stringify(input),

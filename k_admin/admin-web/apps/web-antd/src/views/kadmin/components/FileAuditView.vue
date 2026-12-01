@@ -386,6 +386,7 @@ const audit = reactive({
   mode: 'reported' as 'pending' | 'reported',
   file: null as null | ExamFile,
   decision: 'approve' as AuditDecision,
+  banUser: false,
   reason: '',
   submitting: false,
   previewLoading: false,
@@ -424,6 +425,7 @@ function openRejectPending(record: ExamFile) {
   audit.mode = 'pending';
   audit.file = record;
   audit.decision = 'reject';
+  audit.banUser = false;
   audit.reason = '';
   audit.page = 1;
   audit.previewUrl = '';
@@ -436,6 +438,7 @@ function openReReview(record: ReportedExamFile, decision: AuditDecision = 'appro
   audit.mode = 'reported';
   audit.file = record;
   audit.decision = decision;
+  audit.banUser = false;
   audit.reason = '';
   audit.page = 1;
   audit.previewUrl = '';
@@ -468,18 +471,24 @@ async function submitAudit() {
   try {
     if (audit.mode === 'reported') {
       const decision = audit.decision;
+      const banUser = decision === 'reject' && audit.banUser;
       await auditReportedFile({
         fileId: audit.file.fileId,
         decision,
         reason,
         kind: activeKind.value,
+        banUser,
       });
       if (decision === 'approve') {
         counters.approved += 1;
         message.success('复审完成：举报不属实，文件已恢复上架');
       } else {
         counters.rejected += 1;
-        message.success('复审完成：举报属实，文件已下架，原因已返回给用户');
+        message.success(
+          banUser
+            ? '复审完成：举报属实，文件已下架，上传者已被封禁并收到通知'
+            : '复审完成：举报属实，文件已下架，原因已返回给用户',
+        );
       }
       await loadReported();
     } else {
@@ -995,6 +1004,16 @@ onMounted(() => {
               />
               <p class="muted-text">审核结果与原因将返回给上传用户。</p>
             </a-form-item>
+            <a-form-item
+              v-if="audit.mode === 'reported' && audit.decision === 'reject'"
+              label="附加处置"
+            >
+              <a-switch v-model:checked="audit.banUser" />
+              <span class="ban-label">同时封禁上传者</span>
+              <p class="muted-text ban-warning">
+                封禁后该账号立即停用，存量登录会话下一次请求即返回 401；需在「平台用户」中手动解封。请确认举报属实后再勾选。
+              </p>
+            </a-form-item>
           </a-form>
         </a-col>
       </a-row>
@@ -1047,5 +1066,14 @@ onMounted(() => {
 .audit-decision {
   display: flex;
   flex-wrap: wrap;
+}
+
+.ban-label {
+  margin-left: 8px;
+}
+
+.ban-warning {
+  margin: 6px 0 0;
+  color: #cf1322;
 }
 </style>
