@@ -20,6 +20,8 @@ import (
 // /audit（被举报复审，approve=举报不属实恢复上架，reject=举报属实下架并通知）。
 // 审核原因随结果落库：复审写 ptmj_report.remark，下架/驳回另以 type-4 定向通知
 // （content=原因）返回给上传用户；文件变更后失效 datum 树/排行缓存。
+// 复审「属实」时可选择同时封禁上传者（ptmj_user.status='0'），复用平台用户
+// 管理的封禁语义与审计，不新增权限码。
 
 const (
 	examFileAuditViewPermission = bootstrap.FileAuditViewPermission
@@ -440,7 +442,7 @@ func (s *Store) examFileAuditReject(c *gin.Context) {
 // @Summary 被举报文件复审（approve=举报不属实恢复上架，reject=举报属实下架）
 // @Tags 文件审核
 // @Security BearerAuth
-// @Param payload body object true "{\"fileId\": 1007, \"decision\": \"approve|reject\", \"reason\": \"复审原因\"}"
+// @Param payload body object true "{\"fileId\": 1007, \"decision\": \"approve|reject\", \"reason\": \"复审原因\", \"banUser\": false}"
 // @Success 200 {object} object
 // @Failure 400 {object} object
 // @Failure 401 {object} object
@@ -453,6 +455,7 @@ func (s *Store) examFileAuditReview(c *gin.Context) {
 		Decision string `json:"decision"`
 		Reason   string `json:"reason"`
 		Kind     string `json:"kind"`
+		BanUser  bool   `json:"banUser"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || req.FileId <= 0 {
 		httpx.Fail(c, http.StatusBadRequest, "文件 ID 不正确")
@@ -462,13 +465,17 @@ func (s *Store) examFileAuditReview(c *gin.Context) {
 		httpx.Fail(c, http.StatusBadRequest, "审核结论不正确：approve-通过 reject-拒绝")
 		return
 	}
+	if req.BanUser && req.Decision != "reject" {
+		httpx.Fail(c, http.StatusBadRequest, "仅举报属实时可封禁上传者")
+		return
+	}
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {
 		httpx.Fail(c, http.StatusBadRequest, "请填写审核原因")
 		return
 	}
 	if strings.EqualFold(req.Kind, "ebook") {
-		s.ebookAuditReview(c, req.FileId, req.Decision, reason)
+		s.ebookAuditReview(c, req.FileId, req.Decision, reason, req.BanUser)
 		return
 	}
 	fileRepo := datum.NewFileRepo(s.conn)
@@ -520,8 +527,43 @@ func (s *Store) examFileAuditReview(c *gin.Context) {
 			fmt.Printf("kadmin: file audit review notification failed: %v\n", notifyErr)
 		}
 	}
+	bannedUserID := int64(0)
+	if req.BanUser && req.Decision == "reject" {
+		if err := s.examFileAuditBanUploader(c, file.UserID); err != nil {
+			httpx.Fail(c, http.StatusInternalServerError, "封禁上传者失败："+err.Error())
+			return
+		}
+		bannedUserID = file.UserID
+	}
 	s.invalidateDatumFiles()
-	httpx.Success(c, gin.H{"fileId": req.FileId, "decision": req.Decision})
+	response := gin.H{"fileId": req.FileId, "decision": req.Decision}
+	if bannedUserID > 0 {
+		response["bannedUserId"] = bannedUserID
+	}
+	httpx.Success(c, response)
+}
+
+// examFileAuditBanUploader 复用平台用户管理语义封禁上传者：把 ptmj_user.status
+// 置为 '0'。存量会话由 resolveDatumSession 每请求回查状态即时失效，无需清
+// Redis 会话键；解封仍以管理端 PUT /datum/user 的 status '1' 为唯一真源。
+func (s *Store) examFileAuditBanUploader(c *gin.Context, userID int64) error {
+	if userID <= 0 {
+		return fmt.Errorf("上传者不存在")
+	}
+	repo := &datumUserRepo{conn: s.conn}
+	status := "0"
+	updated, err := repo.updateAdmin(userID, datumUserAdminUpdate{
+		Status:   &status,
+		UpdateBy: datumActorName(c, repo),
+	})
+	if err != nil {
+		return err
+	}
+	if !updated {
+		return fmt.Errorf("上传者不存在")
+	}
+	s.invalidateDatumRank()
+	return nil
 }
 
 // examFileAuditPendingReportIDs 返回该文件全部待处理举报 id（新→旧），
@@ -789,7 +831,7 @@ func (s *Store) ebookAuditReject(c *gin.Context, ebookID int64, reason string) {
 	httpx.Success(c, gin.H{"fileId": ebookID, "decision": "reject"})
 }
 
-func (s *Store) ebookAuditReview(c *gin.Context, ebookID int64, decision, reason string) {
+func (s *Store) ebookAuditReview(c *gin.Context, ebookID int64, decision, reason string, banUser bool) {
 	ebookRepo := datum.NewEbookRepo(s.conn)
 	ebook, found, err := ebookRepo.FindByID(ebookID)
 	if err != nil {
@@ -836,5 +878,17 @@ func (s *Store) ebookAuditReview(c *gin.Context, ebookID int64, decision, reason
 			fmt.Printf("kadmin: ebook audit review notification failed: %v\n", notifyErr)
 		}
 	}
-	httpx.Success(c, gin.H{"fileId": ebookID, "decision": decision})
+	bannedUserID := int64(0)
+	if banUser && decision == "reject" {
+		if err := s.examFileAuditBanUploader(c, ebook.UserID); err != nil {
+			httpx.Fail(c, http.StatusInternalServerError, "封禁上传者失败："+err.Error())
+			return
+		}
+		bannedUserID = ebook.UserID
+	}
+	response := gin.H{"fileId": ebookID, "decision": decision}
+	if bannedUserID > 0 {
+		response["bannedUserId"] = bannedUserID
+	}
+	httpx.Success(c, response)
 }

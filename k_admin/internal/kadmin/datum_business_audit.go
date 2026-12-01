@@ -47,4 +47,16 @@ func registerDatumBusinessAuditResolver() {
 		}
 		return businessAuditDescriptor{}, false
 	}
+	// /api/exam-file-audit/* 的批量审核与复审同样入操作审计：复用同一
+	// registry，响应体（复审含 bannedUserId）作为 after 快照。
+	businessAuditRegistry["exam-file-audit"] = func(method string, parts []string) (businessAuditDescriptor, bool) {
+		if method != http.MethodPost || len(parts) != 2 {
+			return businessAuditDescriptor{}, false
+		}
+		switch parts[1] {
+		case "approve", "approve-user", "reject", "audit":
+			return businessAuditDescriptor{Action: parts[1], Resource: "exam-file-audit", ResourceID: parts[1]}, true
+		}
+		return businessAuditDescriptor{}, false
+	}
 }
