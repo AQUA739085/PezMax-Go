@@ -481,38 +481,37 @@ func (s *Store) examFileAuditReview(c *gin.Context) {
 		httpx.Fail(c, http.StatusNotFound, "文件不存在或不在被举报状态")
 		return
 	}
-	reportID, err := s.examFileAuditLatestPendingReport(req.FileId)
+	reportIDs, err := s.examFileAuditPendingReportIDs(req.FileId)
 	if err != nil {
 		httpx.Fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if reportID <= 0 {
+	if len(reportIDs) == 0 {
 		httpx.Fail(c, http.StatusBadRequest, "该文件没有待处理的举报")
 		return
 	}
 
 	reviewer := s.examFileAuditReviewer(c)
 	notificationRepo := datum.NewNotificationRepo(s.conn)
+	// 复审是对文件本身的判定：该文件所有待处理举报一并结案，避免历史/并发
+	// 举报残留为永久 pending。approve=不属实（恢复 1），reject=属实（下架 2）。
+	reportResult, fileStatus := "1", int64(2)
 	if req.Decision == "approve" {
-		// 举报不属实：文件恢复上架，举报单置不属实并记录原因。
-		if err := fileRepo.SetStatus(req.FileId, 1, reviewer); err != nil {
+		reportResult, fileStatus = "2", 1
+	}
+	if err := fileRepo.SetStatus(req.FileId, fileStatus, reviewer); err != nil {
+		httpx.Fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	reportRepo := datum.NewReportRepo(s.conn)
+	for _, reportID := range reportIDs {
+		if err := reportRepo.SetResult(reportID, reportResult, reviewer, reason); err != nil {
 			httpx.Fail(c, http.StatusInternalServerError, err.Error())
 			return
 		}
-		if err := datum.NewReportRepo(s.conn).SetResult(reportID, "2", reviewer, reason); err != nil {
-			httpx.Fail(c, http.StatusInternalServerError, err.Error())
-			return
-		}
-	} else {
-		// 举报属实：文件下架，举报单置属实并记录原因，原因随下架通知返回用户。
-		if err := fileRepo.SetStatus(req.FileId, 2, reviewer); err != nil {
-			httpx.Fail(c, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if err := datum.NewReportRepo(s.conn).SetResult(reportID, "1", reviewer, reason); err != nil {
-			httpx.Fail(c, http.StatusInternalServerError, err.Error())
-			return
-		}
+	}
+	if req.Decision == "reject" {
+		// 举报属实：原因随下架通知返回用户。
 		if notifyErr := notificationRepo.CreateFileAuditNotification(
 			file.FileID, file.UserID,
 			fmt.Sprintf("您的资料《%s》因举报属实已下架", file.FileName),
@@ -525,16 +524,21 @@ func (s *Store) examFileAuditReview(c *gin.Context) {
 	httpx.Success(c, gin.H{"fileId": req.FileId, "decision": req.Decision})
 }
 
-func (s *Store) examFileAuditLatestPendingReport(fileID int64) (int64, error) {
-	rows, err := s.conn.Query(`SELECT report_id FROM ptmj_report WHERE file_id = ? AND result = '0'
-		ORDER BY report_id DESC LIMIT 1`, fileID)
+// examFileAuditPendingReportIDs 返回该文件全部待处理举报 id（新→旧），
+// 供复审一次性结案；调用方据 len 判断是否仍有可复审举报。
+func (s *Store) examFileAuditPendingReportIDs(fileID int64) ([]int64, error) {
+	rows, err := s.conn.Query(`SELECT report_id, result FROM ptmj_report WHERE file_id = ? AND result = '0'
+		ORDER BY report_id DESC`, fileID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	if len(rows) == 0 {
-		return 0, nil
+	ids := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		if datum.ScanString(row["result"]) == "0" {
+			ids = append(ids, datum.ScanInt64(row["report_id"]))
+		}
 	}
-	return datum.ScanInt64(rows[0]["report_id"]), nil
+	return ids, nil
 }
 
 // ensureExamFileAuditMenu inserts the audit workbench menu under /business
@@ -796,38 +800,34 @@ func (s *Store) ebookAuditReview(c *gin.Context, ebookID int64, decision, reason
 		httpx.Fail(c, http.StatusNotFound, "电子书不存在或不在被举报状态")
 		return
 	}
-	reportID, err := datum.NewEbookReportRepo(s.conn).LatestPendingReport(ebookID)
+	reportIDs, err := datum.NewEbookReportRepo(s.conn).PendingIDs(ebookID)
 	if err != nil {
 		httpx.Fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if reportID <= 0 {
+	if len(reportIDs) == 0 {
 		httpx.Fail(c, http.StatusBadRequest, "该电子书没有待处理的举报")
 		return
 	}
 
 	reviewer := s.examFileAuditReviewer(c)
 	notificationRepo := datum.NewNotificationRepo(s.conn)
+	reportResult, ebookStatus := "1", int64(2)
 	if decision == "approve" {
-		// 举报不属实：电子书恢复上架，举报单置不属实并记录原因。
-		if err := ebookRepo.SetStatus(ebookID, 1, reviewer); err != nil {
+		reportResult, ebookStatus = "2", 1
+	}
+	if err := ebookRepo.SetStatus(ebookID, ebookStatus, reviewer); err != nil {
+		httpx.Fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	reportRepo := datum.NewEbookReportRepo(s.conn)
+	for _, reportID := range reportIDs {
+		if err := reportRepo.SetResult(reportID, reportResult, reviewer, reason); err != nil {
 			httpx.Fail(c, http.StatusInternalServerError, err.Error())
 			return
 		}
-		if err := datum.NewEbookReportRepo(s.conn).SetResult(reportID, "2", reviewer, reason); err != nil {
-			httpx.Fail(c, http.StatusInternalServerError, err.Error())
-			return
-		}
-	} else {
-		// 举报属实：电子书下架，举报单置属实并记录原因，原因随下架通知返回用户。
-		if err := ebookRepo.SetStatus(ebookID, 2, reviewer); err != nil {
-			httpx.Fail(c, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if err := datum.NewEbookReportRepo(s.conn).SetResult(reportID, "1", reviewer, reason); err != nil {
-			httpx.Fail(c, http.StatusInternalServerError, err.Error())
-			return
-		}
+	}
+	if decision == "reject" {
 		if notifyErr := notificationRepo.CreateFileAuditNotification(
 			ebookID+ebookAuditMaterialIDOffset, ebook.UserID,
 			fmt.Sprintf("您的电子书《%s》因举报属实已下架", ebook.EbookName),

@@ -245,6 +245,20 @@ func (f *fakeDatumDB) Query(query string, args ...interface{}) ([]map[string]int
 		}
 		f.bookmarkReports = append(f.bookmarkReports, row)
 		return []map[string]interface{}{{"report_id": row["report_id"]}}, nil
+	case strings.Contains(query, "FROM ptmj_file f") && strings.Contains(query, "f.file_status = 0"):
+		// 审核工作台待审队列：file_status=0 且未软删，支持关键词/类型/用户过滤与分页。
+		rows := f.matchExamPendingFiles(query, args)
+		if strings.Contains(query, "count(*)") {
+			return []map[string]interface{}{{"count": int64(len(rows))}}, nil
+		}
+		return paginateExamRows(query, args, rows), nil
+	case strings.Contains(query, "FROM ptmj_file f") && strings.Contains(query, "f.file_status = 3"):
+		// 审核工作台被举报复审队列：file_status=3 且存在待处理举报，联查最新举报单。
+		rows := f.matchExamReportedFiles(query, args)
+		if strings.Contains(query, "count(*)") {
+			return []map[string]interface{}{{"count": int64(len(rows))}}, nil
+		}
+		return paginateExamRows(query, args, rows), nil
 	case strings.Contains(query, "FROM ptmj_report WHERE report_id = ?"):
 		for _, report := range f.reports {
 			if report["report_id"] == toDatumInt64(args[0]) {
@@ -252,6 +266,31 @@ func (f *fakeDatumDB) Query(query string, args ...interface{}) ([]map[string]int
 			}
 		}
 		return nil, nil
+	case strings.Contains(query, "FROM ptmj_report WHERE file_id = ? AND user_id = ?"):
+		// FindByFileAndReporter：必须同时按文件与举报人过滤，否则会被误判重复举报。
+		rows := []map[string]interface{}{}
+		for _, report := range f.reports {
+			if toDatumInt64(report["file_id"]) == toDatumInt64(args[0]) && toDatumInt64(report["user_id"]) == toDatumInt64(args[1]) {
+				rows = append(rows, report)
+			}
+		}
+		return rows, nil
+	case strings.Contains(query, "FROM ptmj_report WHERE file_id = ?") && strings.Contains(query, "result = '0'"):
+		// 待处理举报：按 report_id 倒序；LatestPendingReport(LIMIT 1) 截断为一条，
+		// 复审的一次性结案查询（无 LIMIT）返回全部。
+		rows := []map[string]interface{}{}
+		for _, report := range f.reports {
+			if toDatumInt64(report["file_id"]) == toDatumInt64(args[0]) && toDatumString(report["result"]) == "0" {
+				rows = append(rows, report)
+			}
+		}
+		sort.Slice(rows, func(i, j int) bool {
+			return toDatumInt64(rows[i]["report_id"]) > toDatumInt64(rows[j]["report_id"])
+		})
+		if strings.Contains(query, "LIMIT 1") && len(rows) > 1 {
+			rows = rows[:1]
+		}
+		return rows, nil
 	case strings.Contains(query, "FROM ptmj_report WHERE file_id = ?"):
 		rows := []map[string]interface{}{}
 		for _, report := range f.reports {
@@ -602,20 +641,35 @@ func (f *fakeDatumDB) Query(query string, args ...interface{}) ([]map[string]int
 		}
 		f.ebooks = append(f.ebooks, row)
 		return []map[string]interface{}{{"ebook_id": f.nextEbookID}}, nil
+	case strings.Contains(query, "FROM ptmj_ebook e") && strings.Contains(query, "e.ebook_status = 0"):
+		// 审核工作台电子书待审队列。
+		rows := f.matchEbookAuditPending(query, args)
+		if strings.Contains(query, "count(*)") {
+			return []map[string]interface{}{{"count": int64(len(rows))}}, nil
+		}
+		return paginateExamRows(query, args, rows), nil
+	case strings.Contains(query, "FROM ptmj_ebook e") && strings.Contains(query, "e.ebook_status = 3"):
+		// 审核工作台电子书被举报复审队列。
+		rows := f.matchEbookAuditReported(query, args)
+		if strings.Contains(query, "count(*)") {
+			return []map[string]interface{}{{"count": int64(len(rows))}}, nil
+		}
+		return paginateExamRows(query, args, rows), nil
 	case strings.Contains(query, "report_id FROM ptmj_ebook_report"):
-		// LatestPendingReport：args[0]=ebook_id
-		latest := int64(0)
+		// 待处理举报：LatestPendingReport(LIMIT 1) 取最新，PendingIDs 返回全部。
+		rows := []map[string]interface{}{}
 		for _, report := range f.ebookReports {
 			if report["ebook_id"] == toDatumInt64(args[0]) && report["result"] == "0" {
-				if id := toDatumInt64(report["report_id"]); id > latest {
-					latest = id
-				}
+				rows = append(rows, map[string]interface{}{"report_id": toDatumInt64(report["report_id"])})
 			}
 		}
-		if latest == 0 {
-			return nil, nil
+		sort.Slice(rows, func(i, j int) bool {
+			return toDatumInt64(rows[i]["report_id"]) > toDatumInt64(rows[j]["report_id"])
+		})
+		if strings.Contains(query, "LIMIT 1") && len(rows) > 1 {
+			rows = rows[:1]
 		}
-		return []map[string]interface{}{{"report_id": latest}}, nil
+		return rows, nil
 	case strings.Contains(query, "FROM ptmj_ebook_favorite fav"):
 		// 我的电子书收藏（联查书目详情）
 		if strings.Contains(query, "count(*)") {
@@ -860,6 +914,24 @@ func (f *fakeDatumDB) Exec(query string, args ...interface{}) (sql.Result, error
 			}
 		}
 		return fakeDatumResult{rows: affected}, nil
+	case strings.Contains(query, "UPDATE ptmj_ebook SET ebook_status = 1") && strings.Contains(query, "ebook_id IN"):
+		// 审核批量通过：args=(reviewer, reviewer, id...)；仅 0→1 且未软删。
+		reviewer := toDatumString(args[0])
+		affected := int64(0)
+		for _, ebook := range f.ebooks {
+			if toDatumInt64(ebook["del_flag"]) != 0 || toDatumInt64(ebook["ebook_status"]) != 0 {
+				continue
+			}
+			for _, id := range args[2:] {
+				if toDatumInt64(ebook["ebook_id"]) == toDatumInt64(id) {
+					ebook["ebook_status"] = int64(1)
+					ebook["reviewer"] = reviewer
+					affected++
+					break
+				}
+			}
+		}
+		return fakeDatumResult{rows: affected}, nil
 	case strings.Contains(query, "UPDATE ptmj_ebook SET ebook_status = 1"):
 		// 一键通过某用户全部待审：args=(reviewer, user_id)
 		affected := int64(0)
@@ -994,6 +1066,16 @@ func (f *fakeDatumDB) Exec(query string, args ...interface{}) (sql.Result, error
 	case strings.Contains(query, "ON CONFLICT (user_id)"):
 		f.security[toDatumInt64(args[0])] = [2]string{toDatumString(args[1]), toDatumString(args[2])}
 	case strings.Contains(query, "INSERT INTO ptmj_notification") && strings.Contains(query, "VALUES ('4', ?"):
+		if strings.Contains(query, "content") {
+			// CreateFileAuditNotification：args=(title, reason, uploadUserID, materialID, title)
+			f.notifications = append(f.notifications, map[string]interface{}{
+				"notify_type": "4", "title": toDatumString(args[0]), "content": toDatumString(args[1]),
+				"upload_user_id": toDatumInt64(args[2]), "material_id": toDatumInt64(args[3]),
+				"material_title_snapshot": toDatumString(args[4]),
+			})
+			return fakeDatumResult{rows: 1}, nil
+		}
+		// CreateTakedownNotification：args=(title, uploadUserID, materialID, materialTitle)
 		f.notifications = append(f.notifications, map[string]interface{}{
 			"notify_type": "4", "title": toDatumString(args[0]),
 			"upload_user_id": toDatumInt64(args[1]), "material_id": toDatumInt64(args[2]),
@@ -1105,6 +1187,37 @@ func (f *fakeDatumDB) Exec(query string, args ...interface{}) (sql.Result, error
 				record["remark"] = toDatumString(args[0])
 			}
 		}
+	case strings.Contains(query, "UPDATE ptmj_file SET file_status = 1") && strings.Contains(query, "file_id IN"):
+		// 审核批量通过：args=(reviewer, reviewer, id...)；仅 0→1 且未软删。
+		reviewer := toDatumString(args[0])
+		affected := int64(0)
+		for _, file := range f.files {
+			if toDatumInt64(file["del_flag"]) != 0 || toDatumInt64(file["file_status"]) != 0 {
+				continue
+			}
+			for _, id := range args[2:] {
+				if toDatumInt64(file["file_id"]) == toDatumInt64(id) {
+					file["file_status"] = int64(1)
+					file["reviewer"] = reviewer
+					affected++
+					break
+				}
+			}
+		}
+		return fakeDatumResult{rows: affected}, nil
+	case strings.Contains(query, "UPDATE ptmj_file SET file_status = 1") && strings.Contains(query, "WHERE user_id"):
+		// 审核按用户一键通过：args=(reviewer, user_id)；仅该用户 0→1。
+		reviewer := toDatumString(args[0])
+		userID := toDatumInt64(args[1])
+		affected := int64(0)
+		for _, file := range f.files {
+			if toDatumInt64(file["user_id"]) == userID && toDatumInt64(file["file_status"]) == 0 && toDatumInt64(file["del_flag"]) == 0 {
+				file["file_status"] = int64(1)
+				file["reviewer"] = reviewer
+				affected++
+			}
+		}
+		return fakeDatumResult{rows: affected}, nil
 	case strings.Contains(query, "UPDATE ptmj_file SET file_status"):
 		for _, file := range f.files {
 			if file["file_id"] == toDatumInt64(args[2]) {
@@ -1165,6 +1278,257 @@ func (f *fakeDatumDB) findUserByID(userID int64) *datumUser {
 		}
 	}
 	return nil
+}
+
+func (f *fakeDatumDB) seedUserID(name string) int64 {
+	if user, ok := f.users[strings.ToLower(name)]; ok {
+		return user.UserID
+	}
+	return 0
+}
+
+func fakeContainsFold(text, sub string) bool {
+	return strings.Contains(strings.ToLower(text), strings.ToLower(sub))
+}
+
+func fakeFirstNonEmpty(values ...interface{}) string {
+	for _, value := range values {
+		if text := strings.TrimSpace(toDatumString(value)); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+func fakeCloneRow(row map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(row)+8)
+	for key, value := range row {
+		out[key] = value
+	}
+	return out
+}
+
+func (f *fakeDatumDB) userNameByID(userID int64) string {
+	if user := f.findUserByID(userID); user != nil {
+		return user.UserName
+	}
+	return ""
+}
+
+// matchExamPendingFiles 复刻待审队列 WHERE（status=0 + 关键词/类型/用户过滤）。
+// 过滤器参数按 handler 拼接顺序从 args 头部读取；分页参数由调用方另行处理。
+func (f *fakeDatumDB) matchExamPendingFiles(query string, args []interface{}) []map[string]interface{} {
+	idx := 0
+	var nameLike, userIDText, createByLike, userNameLike string
+	var fileType int64
+	if strings.Contains(query, "f.file_name ILIKE ?") && !strings.Contains(query, "rp.report_reason") {
+		nameLike = strings.Trim(toDatumString(args[idx]), "%")
+		idx++
+	}
+	if strings.Contains(query, "f.file_type = ?") {
+		fileType = toDatumInt64(args[idx])
+		idx++
+	}
+	if strings.Contains(query, "CAST(f.user_id AS TEXT) = ?") {
+		userIDText = toDatumString(args[idx])
+		createByLike = strings.Trim(toDatumString(args[idx+1]), "%")
+		userNameLike = strings.Trim(toDatumString(args[idx+2]), "%")
+		idx += 3
+	}
+	rows := []map[string]interface{}{}
+	for _, file := range f.files {
+		if toDatumInt64(file["file_status"]) != 0 || toDatumInt64(file["del_flag"]) != 0 {
+			continue
+		}
+		if nameLike != "" && !fakeContainsFold(toDatumString(file["file_name"]), nameLike) {
+			continue
+		}
+		if fileType > 0 && toDatumInt64(file["file_type"]) != fileType {
+			continue
+		}
+		if userIDText != "" {
+			userID := toDatumInt64(file["user_id"])
+			matched := toDatumString(userID) == userIDText ||
+				(createByLike != "" && fakeContainsFold(toDatumString(file["create_by"]), createByLike)) ||
+				(userNameLike != "" && fakeContainsFold(f.userNameByID(userID), userNameLike))
+			if !matched {
+				continue
+			}
+		}
+		row := fakeCloneRow(file)
+		userID := toDatumInt64(file["user_id"])
+		row["display_name"] = fakeFirstNonEmpty(f.userNameByID(userID), file["create_by"], userID)
+		rows = append(rows, row)
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		return toDatumInt64(rows[i]["file_id"]) > toDatumInt64(rows[j]["file_id"])
+	})
+	return rows
+}
+
+// matchExamReportedFiles 复刻被举报队列：status=3 且存在 result='0' 的举报，
+// 联查最新一条举报单并补 display_name/reporter_name。
+func (f *fakeDatumDB) matchExamReportedFiles(query string, args []interface{}) []map[string]interface{} {
+	var nameLike, reasonLike string
+	if strings.Contains(query, "f.file_name ILIKE ? OR rp.report_reason ILIKE ?") {
+		nameLike = strings.Trim(toDatumString(args[0]), "%")
+		reasonLike = strings.Trim(toDatumString(args[1]), "%")
+	}
+	rows := []map[string]interface{}{}
+	for _, file := range f.files {
+		if toDatumInt64(file["file_status"]) != 3 || toDatumInt64(file["del_flag"]) != 0 {
+			continue
+		}
+		var pending map[string]interface{}
+		for _, report := range f.reports {
+			if toDatumInt64(report["file_id"]) != toDatumInt64(file["file_id"]) || toDatumString(report["result"]) != "0" {
+				continue
+			}
+			if pending == nil || toDatumInt64(report["report_id"]) > toDatumInt64(pending["report_id"]) {
+				pending = report
+			}
+		}
+		if pending == nil {
+			continue
+		}
+		if nameLike != "" && !fakeContainsFold(toDatumString(file["file_name"]), nameLike) &&
+			!fakeContainsFold(toDatumString(pending["reason"]), reasonLike) {
+			continue
+		}
+		row := fakeCloneRow(file)
+		userID := toDatumInt64(file["user_id"])
+		reporterID := toDatumInt64(pending["user_id"])
+		row["display_name"] = fakeFirstNonEmpty(f.userNameByID(userID), file["create_by"], userID)
+		row["report_id"] = toDatumInt64(pending["report_id"])
+		row["report_reason"] = toDatumString(pending["reason"])
+		row["report_result"] = toDatumString(pending["result"])
+		row["reporter_id"] = reporterID
+		row["report_time"] = toDatumString(pending["create_time"])
+		row["reporter_name"] = fakeFirstNonEmpty(f.userNameByID(reporterID), reporterID)
+		rows = append(rows, row)
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		left, right := toDatumString(rows[i]["report_time"]), toDatumString(rows[j]["report_time"])
+		if left != right {
+			return left > right
+		}
+		return toDatumInt64(rows[i]["file_id"]) > toDatumInt64(rows[j]["file_id"])
+	})
+	return rows
+}
+
+func paginateExamRows(query string, args []interface{}, rows []map[string]interface{}) []map[string]interface{} {
+	if !strings.Contains(query, "LIMIT ? OFFSET ?") || len(args) < 2 {
+		return rows
+	}
+	size := toDatumInt64(args[len(args)-2])
+	offset := toDatumInt64(args[len(args)-1])
+	if offset >= int64(len(rows)) {
+		return nil
+	}
+	rows = rows[offset:]
+	if size > 0 && size < int64(len(rows)) {
+		rows = rows[:size]
+	}
+	return rows
+}
+
+func (f *fakeDatumDB) matchEbookAuditPending(query string, args []interface{}) []map[string]interface{} {
+	idx := 0
+	var nameLike, userIDText, createByLike, userNameLike string
+	var ebookType int64
+	if strings.Contains(query, "e.ebook_name ILIKE ?") && !strings.Contains(query, "rp.report_reason") {
+		nameLike = strings.Trim(toDatumString(args[idx]), "%")
+		idx++
+	}
+	if strings.Contains(query, "e.ebook_type = ?") {
+		ebookType = toDatumInt64(args[idx])
+		idx++
+	}
+	if strings.Contains(query, "CAST(e.user_id AS TEXT) = ?") {
+		userIDText = toDatumString(args[idx])
+		createByLike = strings.Trim(toDatumString(args[idx+1]), "%")
+		userNameLike = strings.Trim(toDatumString(args[idx+2]), "%")
+		idx += 3
+	}
+	rows := []map[string]interface{}{}
+	for _, ebook := range f.ebooks {
+		if toDatumInt64(ebook["ebook_status"]) != 0 || toDatumInt64(ebook["del_flag"]) != 0 {
+			continue
+		}
+		if nameLike != "" && !fakeContainsFold(toDatumString(ebook["ebook_name"]), nameLike) {
+			continue
+		}
+		if ebookType > 0 && toDatumInt64(ebook["ebook_type"]) != ebookType {
+			continue
+		}
+		if userIDText != "" {
+			userID := toDatumInt64(ebook["user_id"])
+			matched := toDatumString(userID) == userIDText ||
+				(createByLike != "" && fakeContainsFold(toDatumString(ebook["create_by"]), createByLike)) ||
+				(userNameLike != "" && fakeContainsFold(f.userNameByID(userID), userNameLike))
+			if !matched {
+				continue
+			}
+		}
+		row := fakeCloneRow(ebook)
+		userID := toDatumInt64(ebook["user_id"])
+		row["display_name"] = fakeFirstNonEmpty(f.userNameByID(userID), ebook["create_by"], userID)
+		rows = append(rows, row)
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		return toDatumInt64(rows[i]["ebook_id"]) > toDatumInt64(rows[j]["ebook_id"])
+	})
+	return rows
+}
+
+func (f *fakeDatumDB) matchEbookAuditReported(query string, args []interface{}) []map[string]interface{} {
+	var nameLike, reasonLike string
+	if strings.Contains(query, "e.ebook_name ILIKE ? OR rp.report_reason ILIKE ?") {
+		nameLike = strings.Trim(toDatumString(args[0]), "%")
+		reasonLike = strings.Trim(toDatumString(args[1]), "%")
+	}
+	rows := []map[string]interface{}{}
+	for _, ebook := range f.ebooks {
+		if toDatumInt64(ebook["ebook_status"]) != 3 || toDatumInt64(ebook["del_flag"]) != 0 {
+			continue
+		}
+		var pending map[string]interface{}
+		for _, report := range f.ebookReports {
+			if toDatumInt64(report["ebook_id"]) != toDatumInt64(ebook["ebook_id"]) || toDatumString(report["result"]) != "0" {
+				continue
+			}
+			if pending == nil || toDatumInt64(report["report_id"]) > toDatumInt64(pending["report_id"]) {
+				pending = report
+			}
+		}
+		if pending == nil {
+			continue
+		}
+		if nameLike != "" && !fakeContainsFold(toDatumString(ebook["ebook_name"]), nameLike) &&
+			!fakeContainsFold(toDatumString(pending["reason"]), reasonLike) {
+			continue
+		}
+		row := fakeCloneRow(ebook)
+		userID := toDatumInt64(ebook["user_id"])
+		reporterID := toDatumInt64(pending["user_id"])
+		row["display_name"] = fakeFirstNonEmpty(f.userNameByID(userID), ebook["create_by"], userID)
+		row["report_id"] = toDatumInt64(pending["report_id"])
+		row["report_reason"] = toDatumString(pending["reason"])
+		row["report_result"] = toDatumString(pending["result"])
+		row["reporter_id"] = reporterID
+		row["report_time"] = toDatumString(pending["create_time"])
+		row["reporter_name"] = fakeFirstNonEmpty(f.userNameByID(reporterID), reporterID)
+		rows = append(rows, row)
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		left, right := toDatumString(rows[i]["report_time"]), toDatumString(rows[j]["report_time"])
+		if left != right {
+			return left > right
+		}
+		return toDatumInt64(rows[i]["ebook_id"]) > toDatumInt64(rows[j]["ebook_id"])
+	})
+	return rows
 }
 
 // ---------------------------------------------------------------------------
