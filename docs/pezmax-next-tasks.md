@@ -3,12 +3,13 @@
 > 生成日期：2026-09-29。
 > 定位：承接 `pezmax-remaining-tasks.md`（第一阶段迁移收尾清单，未竟旧项见本文任务九），按本轮新目标**按提出顺序**整理为任务一~七，任务八起为本轮代码核查新发现的遗漏项，任务九并入旧清单未竟项。
 > 所有条目均对照当前代码与 Java 原版（`pezmax/1.2/PezMax-Backend`）逐项核实，证据以 `文件:行` 标注。
+> **2026-11-30 G-0 核查**：真实本机服务抽检结果见 `docs/backend-audit-2026-11-30.md`；本文件仅回填了被抽检的条目（标 ✅ 或「核查」），**其余桌面端 UI、Java 原版对照项未经本轮核查**，保留原文待后续验证。
 
 ## 0. 影响排期的三个关键结论（本轮核查得出）
 
 1. **CDN、QoS、电子书在 Java 原版中不存在**（全仓大小写不敏感检索 `cdn`/`qos`/`ebook`/`电子书`/`限速` 均为零命中；下载是无节流的 8KB 缓冲代理循环，`PtmjFileDownloadServiceImpl.java:88-122`）。这三项是**新增能力而非移植**，没有旧契约可对照，按新产品特性设计。
-2. **下载链路现状（Go 侧已统一）**：全部走服务端代理流式端点 `GET /datum/download/file?fileId=`（datum 会话鉴权 + `ptmj_file_download` 记录 + Range 断点续传 + ETag，`datum_activity.go:473-536`；MinIO 侧 Seek 触发新的带 Range GET，`storage/minio.go:469-528`）；桌面端 Electron 主进程 `.part` 文件续传（`src/main/index.js:508-653`）。边缘 nginx（compose profile `edge`）已有**弹性分档限速**，但**无任何缓存能力**（`deploy/nginx.conf.template` 仅三个 location，零 `proxy_cache`）。无 presigned URL、无 X-Accel-Redirect。
-3. **Redis 现状**：共 5 类用途——admin JWT 刷新令牌/JTI 黑名单（`auth_jwt.go:204-283`）、验证码+登录锁定+幂等中间件（`security.go`）、datum 桌面端会话（`datum_user_auth.go:38-135`）、树/排行 `{hash,payload}` 哈希缓存（`datum_file.go:57-131`）。**排行榜真数据是 SQL top50（`stats.go:28-50`），Redis 只是缓存层**；但 `stateStore.load` 对 Redis 故障零降级——Redis 不可用时排行直接 503（`datum_file.go:493-495`），这是「排行榜显示异常」的头号嫌疑（见任务五）。
+2. **下载链路现状（Go 侧已统一）** ✅ **2026-11-30 已复核**：全部走服务端代理流式端点 `GET /datum/download/file?fileId=`（datum 会话鉴权 + `ptmj_file_download` 记录 + Range 断点续传 + ETag，`datum_activity.go:520-575`；MinIO 侧 Seek 触发新的带 Range GET，`storage/minio.go:469-528`）；实测 `Range: bytes=0-9` → 206 `Content-Range: bytes 0-9/69`、`ETag: "datum-<id>-69"`、下载记录 +1（`bash deploy/tests/audit.sh` → `DOWNLOAD-01/02/03`）。桌面端 Electron 主进程 `.part` 文件续传（`src/main/index.js:508-653`，本轮未实机核对）。边缘 nginx（compose profile `edge`）已有**弹性分档限速**，但**无任何缓存能力**（`deploy/nginx.conf.template` 零 `proxy_cache`，2026-11-30 静态复核成立）。无 presigned URL、无 X-Accel-Redirect。
+3. **Redis 现状** ✅ **2026-11-30 已复核**：共 5 类用途——admin JWT 刷新令牌/JTI 黑名单（`auth_jwt.go:204-283`）、验证码+登录锁定+幂等中间件（`security.go`）、datum 桌面端会话（`datum_user_auth.go:38-135`）、树/排行 `{hash,payload}` 哈希缓存（`datum_file.go:57-131`）。**排行榜真数据是 SQL top50（`stats.go:28-50`），Redis 只是缓存层**；`stateStore.load` 对 Redis 故障零降级——实测 `docker stop redis` 后排行 503「排行榜暂不可用」、文件树 503，验证码 503、管理端鉴权 500；Redis 恢复后排行自动 200（`audit.sh` → `CACHE-04/05/06/07/08`）。这是「排行榜显示异常」的头号嫌疑（见任务五），且降级缺口不止排行/树。
 
 ---
 
@@ -47,9 +48,9 @@
 
 ### 现状
 
-- **后端契约已就位（2026-09-29）**：电子书 = `ptmj_file` 的 `fileType=7`（`datum_ebook.go:23`）；`GET /datum/ebook/list` 分页输出已过审电子书（行结构同 `/datum/file/list`）；下载不设专有端点，统一走 `GET /datum/download/file`（鉴权 + 记录 + nginx 限速）；上传白名单已含 `pdf/epub/mobi/azw3`（`datum_file.go:509-513`）；类型 7 已入类型字典与树聚合。
+- **后端契约已就位（2026-09-29，2026-11-30 已复核）**：电子书 = `ptmj_file` 的 `fileType=7`（`datum_ebook.go:23`）；`GET /datum/ebook/list` 分页输出已过审电子书（行结构同 `/datum/file/list`，实测 200）；下载不设专有端点，统一走 `GET /datum/download/file`（鉴权 + 记录 + nginx 限速）；上传白名单已含 `pdf/epub/mobi/azw3`（`datum_file.go:509-513`）；类型 7 已入类型字典与树聚合。
 - **桌面端仅占位**：`views/datum/ebook/index.vue` 是静态"功能建设中"页；home IDE 内嵌 `EbookView`（`ActivityBar.vue:19` → `home/index.vue:16-18`）；`api/datum/` 下无 ebook 模块，全 api 目录零 "ebook" 字符串。
-- ⚠️ `modules/datum/schema.go:199-264` 的 `ptmj_ebook`/`ptmj_ebook_download`/`ptmj_ebook_favorite` 三张占位表**无任何运行时消费方**（仅 `ptmj_ebook_report` 有 generated 管理端）。桌面端开发**维持 fileType=7 单源**，不要启用这四张表。
+- ⚠️ ~~`modules/datum/schema.go:199-264` 的 `ptmj_ebook`/`ptmj_ebook_download`/`ptmj_ebook_favorite` 三张占位表**无任何运行时消费方**（仅 `ptmj_ebook_report` 有 generated 管理端）~~。**2026-11-30 核查：此结论已过期**——`k_admin/internal/kadmin/datum_ebook.go` 已消费 `ptmj_ebook`（列表/详情/上传/收藏/下载记录）与 `ptmj_ebook_download`/`ptmj_ebook_favorite`，审核工作台 ebook 分支直接查询 `ptmj_ebook`/`ptmj_ebook_report`（`exam_file_audit.go:604-724`）。桌面端「fileType=7 单源」与这四张表并存，需在后续任务中明确产品口径，勿再按「占位表」处理。
 
 ### 待办（桌面端）
 
@@ -131,7 +132,7 @@ dry-run 计数与实际 UPDATE 行数一致；抽样旧文件下载/预览/头�
 
 ### 澄清与诊断（排行显示异常）
 
-实际用途不止存 token（见「0.3」共 5 类），但排行链路有一个真实缺陷：**Redis 故障 → 排行 503 零降级**（`stateStore.load` 对非 miss 的 Redis 错误直接上抛，`datum_file.go:88-92、493-495`；文件树同链路）。桌面端 rank 视图的信封/unchanged/字段兼容逻辑本身核对无误（`rank/index.vue:246-258` 双兼容 `code 200/0`、unchanged 回退本地缓存、`count/uploads` 双字段已适配）。
+实际用途不止存 token（见「0.3」共 5 类），但排行链路有一个真实缺陷：**Redis 故障 → 排行 503 零降级**（`stateStore.load` 对非 miss 的 Redis 错误直接上抛，`datum_file.go:88-92、493-495`；文件树同链路）。**2026-11-30 实测确认**：`docker stop redis` 后排行 503、文件树 503、验证码 503、管理端鉴权 500；Redis 恢复后排行自动 200（`audit.sh` → `CACHE-04/05/06/07/08`）。桌面端 rank 视图的信封/unchanged/字段兼容逻辑本身核对无误（`rank/index.vue:246-258` 双兼容 `code 200/0`、unchanged 回退本地缓存、`count/uploads` 双字段已适配）。
 
 **排查顺序**（按嫌疑排序）：
 
@@ -140,7 +141,7 @@ dry-run 计数与实际 UPDATE 行数一致；抽样旧文件下载/预览/头�
 3. 头像 URL 脏数据（内网 host）导致渲染破图（视觉上"显示异常"）；
 4. 上述都不是再抓包看响应体。
 
-**修复**：`stateStore.load` 增加降级——Redis 错误时记告警日志、直接 `compute()` 返回且不写缓存；排行/树在 Redis 故障时退化为直查 SQL 而非 503。
+**修复**（**2026-11-30 核查：尚未实现，实测仍为 503**）：`stateStore.load` 增加降级——Redis 错误时记告警日志、直接 `compute()` 返回且不写缓存；排行/树在 Redis 故障时退化为直查 SQL 而非 503。验证码与管理端鉴权也需明确降级或友好 503 口径。
 
 ### 前置小任务：Redis 客户端能力补齐
 
@@ -153,7 +154,7 @@ dry-run 计数与实际 UPDATE 行数一致；抽样旧文件下载/预览/头�
 | 1 | 热门下载榜 / 最新上传 | 真排序集场景（ZSet），或复用现有 `{hash,payload}` 协议低成本实现 |
 | 2 | QoS 支撑（对接任务三） | 每用户下载并发/频次计数（Lua INCR 已有先例 `security.go:415-470`）、应用侧全局令牌桶状态 |
 | 3 | 缓存运维面（旧清单 #21 并入） | 管理端查看 Redis 信息/键列表/按前缀清理（对齐 Java `/monitor/cache` 7 接口的 subset），并入 system-monitor |
-| 4 | 封号会话失效（旧清单 #19 半条并入） | 封禁/删除用户时 `DEL` 其全部 datum 会话键：需会话键→用户反向索引（如 `SET <prefix>:datum:user:<uid> → token 列表`）或 SCAN |
+| 4 | 封号会话失效（旧清单 #19 半条并入） | ~~封禁/删除用户时 `DEL` 其全部 datum 会话键…~~ **2026-11-30 核查：需求已实现**，但方案不同——`resolveDatumSession` 每请求回查用户状态/密码哈希，封号/改密立即失效会话（`datum_user_auth.go:438-458`，实测封号后同会话 401、重登 403）；会话键→用户反向索引仍未做，仅在需要批量 DEL/统计在线时才必要 |
 | 5 | 树/排行缓存预热与续期 | 启动时预热 + TTL 滑动，避免过期后首请求慢 |
 
 ### 验收
@@ -232,16 +233,16 @@ dry-run 计数与实际 UPDATE 行数一致；抽样旧文件下载/预览/头�
 | 旧# | 任务 | 与本文关系 | 建议批次 |
 | --- | --- | --- | --- |
 | 10-14 | 数据 ETL（MySQL→PG、MinIO mirror、存量 URL 批量 UPDATE、冒烟切换、生产域名） | #12 存量 URL 更新**由任务四公版工具承接**（不再手写 SQL）；#14 并入任务八.6 | 上线前必办 |
-| 15 | admin-web 审核专用页面（试卷/书签审核 + 批量过审 #4 + 审核联动封禁 #19 半条） | 独立实施；封禁「存量会话失效」半条并入任务五.4 | P2 |
-| 16 | 内嵌 admin 入口下线（`VITE_AUTH_ENTRY_MODE`） | 独立小任务 | P2 |
-| 18 | `ptmj_file_favorite` generated 管理端 CRUD | 独立（codegen 流程） | P2 |
-| 19 | 封号机制补全 | 会话失效半条并入任务五.4；审核联动封禁随 #15 | P2 |
-| 20 | 批量删除对齐（file/user 单删 vs Java 批量契约） | 随 #15 评估 | P2 |
-| 21 | Redis 缓存管理面 | **并入任务五.3** | — |
-| 22 | 管理端个人中心（改密/改资料） | 独立 | P2 |
-| 23 | XSS 请求体过滤评估 | 独立评估 | P2 |
-| 24 | 桌面端 `/common/upload` 遗留依赖清理（FileUpload/ImageUpload/Editor 组件 action 指向未实现端点） | 可并入任务八批次 | P2 |
-| 25 | `POST /datum/file/upload` 独立直传 | 仅 #15/编辑器需要时实施 | P2 |
+| 15 | admin-web 审核专用页面（试卷/书签审核 + 批量过审 #4 + 审核联动封禁 #19 半条） | 独立实施；封禁「存量会话失效」半条已实现并入任务五.4；**2026-11-30 核查：页面/6 端点/权限已实装，但 reported 队列与复审端点正常流程不可达（假绿），`banUser` 未实现** | P2（假绿需先修） |
+| 16 | 内嵌 admin 入口下线（`VITE_AUTH_ENTRY_MODE`） | 独立小任务；**2026-11-30 核查：独立桌面仓仍读取，未实现** | P2 |
+| 18 | `ptmj_file_favorite` generated 管理端 CRUD | 独立（codegen 流程）；**2026-11-30 核查：仍未实现** | P2 |
+| 19 | 封号机制补全 | 会话失效半条**已实现**（2026-11-30 实测）；审核联动 `banUser` 仍未实现 | P2 |
+| 20 | 批量删除对齐（file/user 单删 vs Java 批量契约） | 随 #15 评估；**2026-11-30 核查：仍为单 ID** | P2 |
+| 21 | Redis 缓存管理面 | **并入任务五.3**；**2026-11-30 核查：`/api/monitor/cache` 仍 404** | — |
+| 22 | 管理端个人中心（改密/改资料） | 独立；**2026-11-30 核查：`/api/profile` 仍 404** | P2 |
+| 23 | XSS 请求体过滤评估 | 独立评估；**2026-11-30 核查：未发现请求体清洗** | P2 |
+| 24 | 桌面端 `/common/upload` 遗留依赖清理（FileUpload/ImageUpload/Editor 组件 action 指向未实现端点） | 可并入任务八批次；**2026-11-30 核查：后端仍 404** | P2 |
+| 25 | `POST /datum/file/upload` 独立直传 | 仅 #15/编辑器需要时实施；**2026-11-30 核查：路由仍未注册** | P2 |
 | 17 | 前端长期项 B1/B4/B7/D3 | 长期滚动 | P3 |
 
 ---

@@ -4,10 +4,11 @@
 > 本文件由 `pezmax-desktop-go-migration.md`（迁移总文档）与 `ruoyi-residues.md`（RuoYi 残留清单）整合而来：**已完成项已删除**，仅保留未完成工作；两份旧文档保留作历史底账，后续以本文件为准滚动更新。
 > **2026-09-29 起第二阶段开发以 `pezmax-next-tasks.md` 为准**（本文件未竟项已并入其任务九，编号沿用；此处不再滚动更新）。
 > 所有条目均已对照当前代码逐项核实（非照抄旧文档结论），证据以 `文件:行` 标注。
+> **2026-11-30 G-0 核查**：本文件与 `pezmax-next-tasks.md` 的现状结论已用真实本机服务抽检复核，详见 `docs/backend-audit-2026-11-30.md`（57 条：已验证 33 / 未实现 14 / 文档过期 7 / 假绿 3）。核查脚本 `bash deploy/tests/audit.sh` 可一条命令重跑。
 
 ## 进度基线（一句话）
 
-datum 七大子模块（数据层 / 认证 / 个人中心 / 文件 / 下载收藏 / 举报 / 通知）与基础组件（LibreOffice 转档、fileurl）**已全部落地并通过 E2E**；codegen 管理面 9 个 generated 视图已就位；后端工程收尾（权限审计 / Swagger）已完成（2026-09-24）。剩余工作集中在：**数据 ETL 与切换、admin-web 完善（含 #15 审核专用页面）**——桌面端已零旧后端依赖。2026-09-24 另完成对照 Java 原版的全端点缺口审计：新增 #18~#25，岗位 / 数据权限 / 在线用户 / 管理端注册等决策不迁移（见「不迁移决策」节）。
+datum 七大子模块（数据层 / 认证 / 个人中心 / 文件 / 下载收藏 / 举报 / 通知）与基础组件（LibreOffice 转档、fileurl）**已落地**；codegen 管理面 **14 个** generated 目录已就位、registry 注册 13 个（2026-11-30 核查；原文写 9 个，实际含 ebook/ebook_download/ebook_favorite/ebook_report 等，product 目录未注册）；后端工程收尾（权限审计 / Swagger）已完成（2026-09-24）。剩余工作集中在：**数据 ETL 与切换、admin-web 完善**——「通过 E2E」与「桌面端零旧后端依赖」两处旧结论已被 2026-11-30 核查修正：前者没有自动化背书（审核工作台 0 测试、真库回归在 CI 中跳过），后者仅指无运行时依赖（独立桌面仓仍残留未路由的 `/datum/security` 死代码）。2026-09-24 另完成对照 Java 原版的全端点缺口审计：新增 #18~#25，岗位 / 数据权限 / 在线用户 / 管理端注册等决策不迁移（见「不迁移决策」节）。
 
 ---
 
@@ -25,9 +26,9 @@ datum 七大子模块（数据层 / 认证 / 个人中心 / 文件 / 下载收�
 
 连根移除桌面端锁屏功能（排查发现 `/lock` 路由本就未在 router/index.js 注册，功能早已断裂、`lock.vue` 从未挂载）：删除 `api/login.js` 的 `unlockScreen()`（POST 根路径 `/unlockscreen`，Go 从未实现）、`views/lock.vue`、`store/modules/lock.js`，并剥离 `Navbar.vue` 锁屏入口、`permission.js` 锁屏路由守卫分支、`user.js` 登录后的 `unlockScreen()` 调用。`electron-vite build` 通过。
 
-### 4. ~~批量过审 `PUT /datum/file/approvePendingByUser/{userId}`~~ ⏸ **延后（2026-09-24 决策）**
+### 4. ~~批量过审 `PUT /datum/file/approvePendingByUser/{userId}`~~ ✅ **已由审核工作台替代（2026-11-30 核查确认）**
 
-原 Java 契约存在，Go 未实现（`datum_file.go:140-148` 无此路由）。**决策：后台批量过审功能先延后实现**——预计在 admin-web 重建一个审核专用页面，统一进行试卷/书签审核（见 P2 #15），过审动作与批量端点随该页面一并设计接线（实现时注意过审后失效树/排行哈希缓存，同上传链路）。过渡期管理面继续走 SQL/generated 视图。
+原 Java 契约 `PUT /datum/file/approvePendingByUser/{userId}` 仍未实现（`curl` → 404），但 2026-09-24 的决策已落地：admin-web 审核专用页面（#15）以 `POST /api/exam-file-audit/approve`（按文件批量，≤200）与 `POST /api/exam-file-audit/approve-user`（按用户一键通过）承接，且过审后失效树/排行缓存。2026-11-30 真实服务抽检：`approve` 0→1、`approve-user` 一次通过 2 个文件，均 200。证据：`k_admin/internal/kadmin/exam_file_audit.go:300-385`；`bash deploy/tests/audit.sh` → `AUDIT-02/04`。过渡期 SQL/generated 视图方案不再需要。
 
 ---
 
@@ -64,22 +65,22 @@ datum 管理侧写端点全部从 datum 会话切到**管理端 JWT + `requirePe
 - 权限拆分：`datum:user:manage`（平台用户 CRUD / resetSecurityAnswers / rank 缓存清理）、`datum:file:manage`（file-tree 缓存清理）、`datum:notification:manage`（通知 CRUD）、`datum:report:audit`、`datum:bookmarkReport:audit`，种子入 `bootstrap/permissions.go`（按钮级，PageURI 指向既有 generated 管理页）。
 - 幂等：datum 组挂载 `idempotencyMiddleware`，`POST /datum/user`、`POST /datum/notification` 要求 Idempotency-Key（对齐 /api 管理创建）。
 - 审计：datum 组挂载 `businessAuditMiddleware` + 专用描述器（`datum_business_audit.go`），覆盖用户/通知 CRUD 与两类举报审核共 8 类管理变更；操作人归属 `datumActorName` 优先记录管理员名。
-- 菜单：generated 模块 `ensureMenu` 已自注册 /business 目录下 9 个管理页入口，bootstrap 种子无需重复。
+- 菜单：generated 模块 `ensureMenu` 已自注册 /business 目录下管理页入口（2026-11-30 核查：`goadmin_menu` 中 `/business` 子菜单 14 条，含审核工作台；原文写 9 条已过期），bootstrap 种子无需重复。
 
 ### 9. ~~Swagger 文档~~ ✅ **已完成（2026-09-24）**
 
-新增 `swagger_datum.go`：77 个 datum 桌面端端点的 swag 注释锚点（按 认证/用户/文件/书签/活动/通知/举报 分 Tag，标明匿名 / datum 会话 / 管理端 JWT+权限 三档门禁与 RuoYi TableDataInfo 形状），补 `SwaggerTableDataResponse` 模型；`go:generate` 重新生成 docs。顺带修复了历史遗留的 `TestSwaggerDocumentsAllKAdminRoutes`（旧 spec 未含 generated 模块注解）与 `TestRegisterApplicationRoutesIncludesEveryModule`（product 示例表已在 fad4279 移除注册但测试期望未同步）。
+新增 `swagger_datum.go`：77 个 datum 桌面端端点的 swag 注释锚点（**2026-11-30 核查：实际 91 条 `@Router`，审核工作台/电子书端点新增后注释数未回填，文档数字已过期**；按 认证/用户/文件/书签/活动/通知/举报 分 Tag，标明匿名 / datum 会话 / 管理端 JWT+权限 三档门禁与 RuoYi TableDataInfo 形状），补 `SwaggerTableDataResponse` 模型；`go:generate` 重新生成 docs。顺带修复了历史遗留的 `TestSwaggerDocumentsAllKAdminRoutes`（旧 spec 未含 generated 模块注解）与 `TestRegisterApplicationRoutesIncludesEveryModule`（product 示例表已在 fad4279 移除注册但测试期望未同步）。
 
 ### 18. ptmj_file_favorite 管理端 CRUD（generated 模块补齐）
 
-2026-09-24 缺口审计发现：10 张 `ptmj_*` 表中 **`ptmj_file_favorite` 是唯一没有管理入口的**——generated 注册 9 个模块（bookmark / bookmark_favorite / bookmark_report / file / file_download / notification / platform_user / report / user_security），唯独缺 file_favorite；Java 原版管理侧 `GET /datum/favorite/list`（分页）、`PUT /datum/favorite`、`DELETE /datum/favorite/{fileIds}` 三个端点 Go 均未实现。桌面端收藏读写不受影响（`/datum/favorite` POST + `GET /:fileId`、`/datum/desktop/favorite/*` 已可用），缺的是管理后台对该表的可见性。**方案**：按 codegen 流程补生成 `generated/file_favorite` 模块（5 条 CRUD + 权限种子 + 菜单自注册），与既有 9 模块同构。
+2026-09-24 缺口审计发现：10 张 `ptmj_*` 表中 **`ptmj_file_favorite` 是唯一没有管理入口的**——generated 注册 9 个模块（bookmark / bookmark_favorite / bookmark_report / file / file_download / notification / platform_user / report / user_security），唯独缺 file_favorite；Java 原版管理侧 `GET /datum/favorite/list`（分页）、`PUT /datum/favorite`、`DELETE /datum/favorite/{fileIds}` 三个端点 Go 均未实现。桌面端收藏读写不受影响（`/datum/favorite` POST + `GET /:fileId`、`/datum/desktop/favorite/*` 已可用），缺的是管理后台对该表的可见性。**方案**：按 codegen 流程补生成 `generated/file_favorite` 模块（5 条 CRUD + 权限种子 + 菜单自注册），与既有模块同构。**2026-11-30 核查：仍未实现**（`generated/` 下无 file_favorite；`bash deploy/tests/audit.sh` → `STAT-02`）。
 
 ### 19. 封号机制补全：审核联动封禁 + 存量会话失效
 
-决策背景：**不禁止一号多用**（不做在线用户强退），但封号必须即时生效。当前两处缺口（2026-09-24 审计确认）：
+决策背景：**不禁止一号多用**（不做在线用户强退），但封号必须即时生效。2026-09-24 审计确认的两处缺口，2026-11-30 核查进展如下：
 
-- **审核联动**：Java `POST /datum/report/handle` 支持审核属实时可选 `banUser` 封禁被举报文件的上传者；Go 的合并实现 `POST /datum/report/audit/:reportId`（datum_report.go）只有"属实→文件下架 status 3 + type-4 通知"，无封禁分支。书签举报审核同构。随 #15 审核专用页面一并设计接线。
-- **会话失效**：`requireDatumAuth`（datum_user_auth.go）仅解析 Redis datum 会话得到 userID，**不复查 `ptmj_user.status`**——管理端封禁（`PUT /datum/user` status '0'）后，被封用户存量会话仍可用至 5 天 TTL 过期。需在 datum 会话校验链路补状态复查（或封禁时主动清除该用户全部 datum 会话键），并同步失效排行哈希缓存（现有链路已做）。注意复查 status 需容忍读库瞬断（降级放行或短暂 503 需明确取舍）。
+- **审核联动**：Java `POST /datum/report/handle` 支持审核属实时可选 `banUser` 封禁被举报文件的上传者；Go 的合并实现 `POST /datum/report/audit/:reportId`（datum_report.go）只有"属实→文件下架 status 3 + type-4 通知"，无封禁分支。书签举报审核同构。**2026-11-30 核查：仍未实现**（`grep -rn banUser k_admin` 0 命中；`audit.sh` → `AUTH-08`）。
+- **会话失效**：~~`requireDatumAuth` 仅解析 Redis datum 会话得到 userID，不复查 `ptmj_user.status`~~。**已实现（2026-11-30 核查确认）**：`resolveDatumSession` 每次请求回查用户状态与密码哈希，封号/改密即 revoke 会话；实测封号后同一会话 `getInfo` 立即 401「账号已被停用」，重新登录 403。证据：`k_admin/internal/kadmin/datum_user_auth.go:438-458`；`bash deploy/tests/audit.sh` → `AUTH-14/15`；真库回归 `datum_session_live_test.go`（需 `KADMIN_TEST_LIVE_URL`）。任务五.4 建议的会话键反向索引仍未实现（封号靠每请求回查而非批量 DEL，见 `docs/pezmax-next-tasks.md:156`）。
 
 ---
 
@@ -89,8 +90,8 @@ datum 管理侧写端点全部从 datum 会话切到**管理端 JWT + `requirePe
 
 | # | 任务 | 备注 |
 | --- | --- | --- |
-| 10 | MySQL 3306 → PG ETL：10 张 `ptmj_*` 表，**显式插旧主键**，迁完逐表重置 identity 序列到 `max(id)+1` | 必须脚本化可重跑；数据量约 2500 行 |
-| 11 | MinIO `mc mirror` 旧桶 → 新桶 | bucket 名沿用 `ptmj`；核对对象数与总大小；新侧初始化公共读 policy |
+| 10 | MySQL 3306 → PG ETL：10 张 `ptmj_*` 表，**显式插旧主键**，迁完逐表重置 identity 序列到 `max(id)+1` | 必须脚本化可重跑；数据量约 2500 行。**2026-11-30 核查：仅 `etl_users.sh`（用户/密保）与 `etl_bookmarks.sh`（书签/收藏/举报）两段脚本，10 表未覆盖，本项未完成**（`audit.sh` → `STAT-04`） |
+| 11 | MinIO `mc mirror` 旧桶 → 新桶 | bucket 名沿用 `ptmj`；核对对象数与总大小；新侧初始化公共读 policy。**2026-11-30 核查：无对应脚本** |
 | 12 | 存量 `file_url` 批量 UPDATE（localhost/内网 → 公网前缀） | **可延后**：未执行前桌面端 `utils/url.js` 本地兜底继续生效；新上传由 `fileurl.Builder` 保证正确 |
 | 13 | 桌面端冒烟切换：老账号登录 → 文件树 → **下载一个旧 ID 文件** → 上传新文件 | 旧 MySQL + 旧后端保留作回滚，稳定后再切生产 |
 | 14 | `.env.production` 的 `127.0.0.1:9033` 换真实生产域名 | 当前已指向 kadmin 端口，仅剩域名替换 |
@@ -101,7 +102,7 @@ datum 管理侧写端点全部从 datum 会话切到**管理端 JWT + `requirePe
 
 | # | 任务 | 说明 |
 | --- | --- | --- |
-| 15 | admin-web 管理增强 | **重建审核专用页面**（2026-09-24 决策，取代原"generated 视图之上补审核入口"）：统一承载试卷（ptmj_file）/书签（ptmj_bookmark）审核与批量过审，端点随页面接线（见 #4）；**审核属实的可选封禁上传者分支随本页一并设计（见 #19）**；其余不变：举报处理时间线视图、通知 5 类型表单、platform_user 视图加重置密保入口 |
+| 15 | admin-web 管理增强 | **审核专用页面已实装（2026-11-30 核查确认）**：`FileAuditView.vue`（1051 行）+ 6 个 `/api/exam-file-audit/*` 端点 + 菜单/权限种子（`system:file:audit:view` / `system:file:audit`）；试卷批量通过、按用户一键通过、驳回均实测 200。**但被举报复审队列/复审端点在正常流程不可达（假绿）**：举报提交不改 `file_status`，复审端点又要求「status=3 且存在待处理举报」，`/datum/report/audit` 判属实会直接置 3 并结案；需按核查报告第 8 节修状态机。**审核属实的可选封禁 `banUser` 仍未实现**（见 #19）。其余：通知 5 类型表单、platform_user 重置密保入口仍待补 |
 | 16 | 内嵌 admin 入口下线 | `VITE_AUTH_ENTRY_MODE=admin`（`electron/main/index.js` 仍在读）——改为跳转 admin-web 链接或整体移除 |
 | 17 | 前端长期项（B 类） | B1 `ruoyi.js` 更名拆分、B4 记住密码改系统凭据库、B7 权限指令对齐 kadmin 权限码、D3 `/dev-api` 更名（需同步 vite proxy 与 electron 主进程） |
 | 20 | 批量删除对齐 | `DELETE /datum/file/:fileId`、`DELETE /datum/user/{userId}` 仅支持单个 ID，Java 契约为 `{fileIds}`/`{userIds}` 逗号分隔批量（举报/下载记录的 `:ids` 已是批量）。随 #15 审核页面评估是否接线；generated 视图单删亦可用作过渡 |
@@ -110,6 +111,8 @@ datum 管理侧写端点全部从 datum 会话切到**管理端 JWT + `requirePe
 | 23 | XSS 请求体过滤评估 | Java `XssFilter` 默认开启（清洗 /system/* /monitor/* /tool/* 请求体）；kadmin 仅审计字段脱敏，无请求体清洗。JSON API + 参数化查询下风险有限，评估后决定是否实现 |
 | 24 | 桌面端 `/common/upload` 遗留依赖清理 | FileUpload / ImageUpload / Editor 三个 RuoYi 通用组件默认 action 与 `SidePanel.vue` 的 `uploadUrl` 变量均指向 Go 侧从未实现的 `/common/upload`（当前无实际触发点，属潜在坑）；改接 `/api/files` 或删除未用组件 |
 | 25 | `POST /datum/file/upload` 独立直传 | Java 桶根直传（仅返回 fileUrl，不落库）；桌面端主流程不使用。仅当 #15 审核页/编辑器需要附件直传时实现 |
+
+**2026-11-30 核查**：#16、#20、#21、#22、#24、#25 仍为未实现（`/common/upload`、`/api/monitor/cache`、`/api/profile`、`/datum/file/approvePendingByUser`、`/datum/security/list` 均 404，批量删除/直传路由缺失；独立桌面仓 `src/main/index.js:198,215` 仍读 `VITE_AUTH_ENTRY_MODE`）；#23 未发现请求体 XSS 清洗，保持未实现；#17 前端长期项本轮未经核查。
 
 ---
 
@@ -128,8 +131,8 @@ datum 管理侧写端点全部从 datum 会话切到**管理端 JWT + `requirePe
 
 ## 建议实施顺序
 
-1. ~~**#1 书签端点**~~（✅ 已完成）→ ~~**#3 unlockscreen**~~（✅ 2026-09-24 随锁屏功能移除）→ ~~**#5 铃铛切换**~~（✅ 已完成）→ ~~**#6 前端兼容分支清理**~~（✅ 已完成）：**桌面端零旧后端依赖已达成（2026-09-24）**。
-2. ~~**#2 用户管理**~~（✅ 已完成）+ ~~**#8 权限审计**~~（✅ 已完成）+ ~~**#9 Swagger**~~（✅ 已完成）：后端收尾批次全部完成（**#4 批量过审已延后**随审核专用页面、**#7 Excel 已取消**）。
+1. ~~**#1 书签端点**~~（✅ 已完成）→ ~~**#3 unlockscreen**~~（✅ 2026-09-24 随锁屏功能移除）→ ~~**#5 铃铛切换**~~（✅ 已完成）→ ~~**#6 前端兼容分支清理**~~（✅ 已完成）：**桌面端无运行时旧后端依赖（2026-09-24）**；2026-11-30 核查补充：独立桌面仓仍残留未路由的 `/datum/security` view/API 死代码，后端对应端点 404，属清理项而非运行时依赖。
+2. ~~**#2 用户管理**~~（✅ 已完成）+ ~~**#8 权限审计**~~（✅ 已完成）+ ~~**#9 Swagger**~~（✅ 已完成）：后端收尾批次全部完成（**#4 批量过审已由 #15 的 `/approve`、`/approve-user` 承接**，2026-11-30 核查通过；**#7 Excel 已取消**）。
 3. **#10~#14 数据迁移与冒烟切换**：上两步完成后再动数据。
 4. P2 项按需排期。
 
@@ -150,5 +153,6 @@ datum 管理侧写端点全部从 datum 会话切到**管理端 JWT + `requirePe
 - 2026-09-24 勾销 #7 Excel 导出（决策取消）：excelx 组件删除 + 桌面端三视图导出按钮与 download() 工具移除，详见 P1 第 7 节。
 - 2026-09-24 勾销 #3 unlockscreen（决策移除）：锁屏功能连根删除（API/store/视图/入口/守卫分支），详见 P0 第 3 节；桌面端零旧后端依赖自此达成。
 - 2026-09-24 勾销 #8 权限与审计：datum 管理写全部切管理端 JWT + datum:* 权限 + 幂等/审计中间件，详见 P1 第 8 节。
-- 2026-09-24 勾销 #9 Swagger：swagger_datum.go 77 端点注释 + spec 重新生成，详见 P1 第 9 节。
+- 2026-09-24 勾销 #9 Swagger：swagger_datum.go 注释 + spec 重新生成，详见 P1 第 9 节（2026-11-30 核查：当前实际 91 条 `@Router`，当时记录的 77 已过期）。
 - 2026-09-24 移植缺口全量审计（对照 Java 原版全端点 + 双前端调用交叉验证）：新增 #18 file_favorite 管理端 CRUD、#19 封号机制补全（审计时确认封禁后存量 datum 会话不失效）；#20~#25 入 P2。岗位 / 数据权限 / 在线用户 / 管理端注册决策不迁移，codegen/jobLog 留在 kadmin 更新计划，详见「不迁移决策」节。
+- 2026-11-30 G-0 核查校正（证据见 `docs/backend-audit-2026-11-30.md`）：#19 存量会话失效已实现（`datum_user_auth.go:438-458`，封号后同会话 401 / 重登 403），但 `banUser` 审核联动封禁仍未实现；#15 审核页与批量过审已实装，但 reported 队列/复审端点正常流程不可达（假绿）；#4 旧端点仍 404，已由 `/api/exam-file-audit/approve`、`/approve-user` 承接；generated 目录实为 14 个、registry 注册 13 个（product 未注册），`/business` 菜单 14 条、`swagger_datum.go` 实为 91 条 `@Router`；「已通过 E2E」无自动化背书（审核工作台 0 测试、真库回归在 CI 中跳过）；`#18`、`#10~#14`、`#20~#25` 仍未实现；MinIO 公网镜像下线导致 README 的 compose 启动方式失效。
