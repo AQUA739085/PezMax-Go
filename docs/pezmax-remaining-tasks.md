@@ -79,7 +79,7 @@ datum 管理侧写端点全部从 datum 会话切到**管理端 JWT + `requirePe
 
 决策背景：**不禁止一号多用**（不做在线用户强退），但封号必须即时生效。2026-09-24 审计确认的两处缺口，2026-11-30 核查进展如下：
 
-- **审核联动**：Java `POST /datum/report/handle` 支持审核属实时可选 `banUser` 封禁被举报文件的上传者；Go 的合并实现 `POST /datum/report/audit/:reportId`（datum_report.go）只有"属实→文件下架 status 3 + type-4 通知"，无封禁分支。书签举报审核同构。**2026-11-30 核查：仍未实现**（`grep -rn banUser k_admin` 0 命中；`audit.sh` → `AUTH-08`）。
+- **审核联动**：Java `POST /datum/report/handle` 支持审核属实时可选 `banUser` 封禁被举报文件的上传者；Go 的合并实现 `POST /datum/report/audit/:reportId`（datum_report.go）只有"属实→文件下架 status 3 + type-4 通知"，无封禁分支。书签举报审核同构。**2026-12-01 G-1 已实现**：审核工作台 `POST /api/exam-file-audit/audit` 新增可选 `banUser`（默认 false），举报属实时把上传者置 `ptmj_user.status='0'` 并回传 `bannedUserId`；复用平台用户管理的封禁语义与排行缓存失效，不清会话键。证据：`k_admin/internal/kadmin/exam_file_audit.go`（`examFileAuditBanUploader`）、`exam_file_audit_test.go`（属实+封禁 / 属实不封禁 / 不属实禁止封禁）。
 - **会话失效**：~~`requireDatumAuth` 仅解析 Redis datum 会话得到 userID，不复查 `ptmj_user.status`~~。**已实现（2026-11-30 核查确认）**：`resolveDatumSession` 每次请求回查用户状态与密码哈希，封号/改密即 revoke 会话；实测封号后同一会话 `getInfo` 立即 401「账号已被停用」，重新登录 403。证据：`k_admin/internal/kadmin/datum_user_auth.go:438-458`；`bash deploy/tests/audit.sh` → `AUTH-14/15`；真库回归 `datum_session_live_test.go`（需 `KADMIN_TEST_LIVE_URL`）。任务五.4 建议的会话键反向索引仍未实现（封号靠每请求回查而非批量 DEL，见 `docs/pezmax-next-tasks.md:156`）。
 
 ---
@@ -102,7 +102,7 @@ datum 管理侧写端点全部从 datum 会话切到**管理端 JWT + `requirePe
 
 | # | 任务 | 说明 |
 | --- | --- | --- |
-| 15 | admin-web 管理增强 | **审核专用页面已实装（2026-11-30 核查确认）**：`FileAuditView.vue`（1051 行）+ 6 个 `/api/exam-file-audit/*` 端点 + 菜单/权限种子（`system:file:audit:view` / `system:file:audit`）；试卷批量通过、按用户一键通过、驳回均实测 200。**被举报复审「假绿」已修（2026-12-01 G-2）**：`datumReportCreate` 提交举报即置 `file_status=3` 并保留 pending 举报单，`/reported` 队列与 `/audit` 复审端点恢复正常可达；电子书举报同链路修复（`datumEbookReportCreate` 置 `ebook_status=3`）；复审对文件/电子书的全部待处理举报一次性结案，旧审核路径恢复上架仅在「无其他 pending」时执行。新增 `exam_file_audit_test.go` 覆盖双队列（文件+电子书）、批量通过/按用户通过、驳回、复审两向、多举报结清、权限 403、树缓存失效与状态机端到端。**审核属实的可选封禁 `banUser` 仍未实现**（见 #19，G-1）。其余：通知 5 类型表单、platform_user 重置密保入口仍待补 |
+| 15 | admin-web 管理增强 | **审核专用页面已实装（2026-11-30 核查确认）**：`FileAuditView.vue`（1051 行）+ 6 个 `/api/exam-file-audit/*` 端点 + 菜单/权限种子（`system:file:audit:view` / `system:file:audit`）；试卷批量通过、按用户一键通过、驳回均实测 200。**被举报复审「假绿」已修（2026-12-01 G-2）**：`datumReportCreate` 提交举报即置 `file_status=3` 并保留 pending 举报单，`/reported` 队列与 `/audit` 复审端点恢复正常可达；电子书举报同链路修复（`datumEbookReportCreate` 置 `ebook_status=3`）；复审对文件/电子书的全部待处理举报一次性结案，旧审核路径恢复上架仅在「无其他 pending」时执行。新增 `exam_file_audit_test.go` 覆盖双队列（文件+电子书）、批量通过/按用户通过、驳回、复审两向、多举报结清、权限 403、树缓存失效与状态机端到端。**审核属实的可选封禁 `banUser` 已实现（2026-12-01 G-1）**：复审属实可勾选同时封禁上传者并回传 `bannedUserId`。其余：通知 5 类型表单、platform_user 重置密保入口仍待补 |
 | 16 | 内嵌 admin 入口下线 | `VITE_AUTH_ENTRY_MODE=admin`（`electron/main/index.js` 仍在读）——改为跳转 admin-web 链接或整体移除 |
 | 17 | 前端长期项（B 类） | B1 `ruoyi.js` 更名拆分、B4 记住密码改系统凭据库、B7 权限指令对齐 kadmin 权限码、D3 `/dev-api` 更名（需同步 vite proxy 与 electron 主进程） |
 | 20 | 批量删除对齐 | `DELETE /datum/file/:fileId`、`DELETE /datum/user/{userId}` 仅支持单个 ID，Java 契约为 `{fileIds}`/`{userIds}` 逗号分隔批量（举报/下载记录的 `:ids` 已是批量）。随 #15 审核页面评估是否接线；generated 视图单删亦可用作过渡 |
@@ -157,3 +157,4 @@ datum 管理侧写端点全部从 datum 会话切到**管理端 JWT + `requirePe
 - 2026-09-24 移植缺口全量审计（对照 Java 原版全端点 + 双前端调用交叉验证）：新增 #18 file_favorite 管理端 CRUD、#19 封号机制补全（审计时确认封禁后存量 datum 会话不失效）；#20~#25 入 P2。岗位 / 数据权限 / 在线用户 / 管理端注册决策不迁移，codegen/jobLog 留在 kadmin 更新计划，详见「不迁移决策」节。
 - 2026-11-30 G-0 核查校正（证据见 `docs/backend-audit-2026-11-30.md`）：#19 存量会话失效已实现（`datum_user_auth.go:438-458`，封号后同会话 401 / 重登 403），但 `banUser` 审核联动封禁仍未实现；#15 审核页与批量过审已实装，但 reported 队列/复审端点正常流程不可达（假绿）；#4 旧端点仍 404，已由 `/api/exam-file-audit/approve`、`/approve-user` 承接；generated 目录实为 14 个、registry 注册 13 个（product 未注册），`/business` 菜单 14 条、`swagger_datum.go` 实为 91 条 `@Router`；「已通过 E2E」无自动化背书（审核工作台 0 测试、真库回归在 CI 中跳过）；`#18`、`#10~#14`、`#20~#25` 仍未实现；MinIO 公网镜像下线导致 README 的 compose 启动方式失效。
 - 2026-12-01 G-2 审核工作台端到端验收：新增 `exam_file_audit_test.go`（文件+电子书待审/被举报双队列、批量通过、按用户一键通过、驳回、复审两向、多举报结清、权限 403、树缓存失效、状态机端到端）；修复假绿根因——`datumReportCreate`/`datumEbookReportCreate` 提交举报即置 status=3 并保留 pending 举报，使 `/reported` 与 `/audit` 恢复正常可达；复审一次性结清全部 pending，旧审核路径仅在无其他 pending 时恢复上架。`banUser` 留给 G-1。数据与走查步骤见 `docs/audit-workbench-e2e-2026-12-01.md`。
+- 2026-12-01 G-1 举报复审封禁：复审请求新增可选 `banUser`，举报属实时把上传者置 `status='0'` 并回传 `bannedUserId`；复用平台用户管理封禁语义与排行缓存失效，`/api/exam-file-audit/*` 纳入业务审计；前端复审弹窗新增默认关闭的「同时封禁上传者」开关。测试覆盖属实+封禁、属实不封禁、不属实禁止封禁（文件与电子书）。
