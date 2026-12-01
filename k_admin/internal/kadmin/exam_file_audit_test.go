@@ -631,6 +631,131 @@ func TestDatumReportCreateAllowsAdditionalReporterWhileReported(t *testing.T) {
 	}
 }
 
+func TestExamFileAuditReviewBanUser(t *testing.T) {
+	store, db := newDatumAuthStore(t, nil)
+	seedDatumUser(t, db, "alice", "secret5", "1", false)
+	seedDatumUser(t, db, "bob", "secret5", "1", false)
+	aliceID, bobID := db.seedUserID("alice"), db.seedUserID("bob")
+	seedAuditFile(db, 7601, aliceID, "被举报.pdf", 3, 1, "alice")
+	reportID := seedAuditReport(db, 7601, bobID, "违规", "0")
+	engine := newExamAuditEngine(t, store, 2)
+
+	data := examAuditData(t, datumJSON(t, engine, http.MethodPost, "/exam-file-audit/audit", "", map[string]interface{}{
+		"fileId": 7601, "decision": "reject", "reason": "属实", "banUser": true,
+	}))
+	if toDatumInt64(data["bannedUserId"]) != aliceID {
+		t.Fatalf("bannedUserId = %v, want %d", data["bannedUserId"], aliceID)
+	}
+	if db.users["alice"].Status != "0" {
+		t.Fatalf("uploader status = %q, want 0 (banned)", db.users["alice"].Status)
+	}
+	if toDatumInt64(db.files[0]["file_status"]) != 2 {
+		t.Fatalf("file status = %v, want 2", db.files[0]["file_status"])
+	}
+	if auditReportByID(t, db, reportID)["result"] != "1" {
+		t.Fatalf("report result = %v, want 1", auditReportByID(t, db, reportID))
+	}
+	if len(db.notifications) != 1 {
+		t.Fatalf("notifications = %d, want 1", len(db.notifications))
+	}
+}
+
+func TestExamFileAuditReviewWithoutBanUserKeepsUploader(t *testing.T) {
+	store, db := newDatumAuthStore(t, nil)
+	seedDatumUser(t, db, "alice", "secret5", "1", false)
+	seedDatumUser(t, db, "bob", "secret5", "1", false)
+	aliceID, bobID := db.seedUserID("alice"), db.seedUserID("bob")
+	seedAuditFile(db, 7602, aliceID, "被举报.pdf", 3, 1, "alice")
+	seedAuditReport(db, 7602, bobID, "违规", "0")
+	engine := newExamAuditEngine(t, store, 2)
+
+	data := examAuditData(t, datumJSON(t, engine, http.MethodPost, "/exam-file-audit/audit", "", map[string]interface{}{
+		"fileId": 7602, "decision": "reject", "reason": "属实",
+	}))
+	if _, ok := data["bannedUserId"]; ok {
+		t.Fatalf("bannedUserId must be absent when not requested: %v", data)
+	}
+	if db.users["alice"].Status != "1" {
+		t.Fatalf("uploader status = %q, want 1 (unchanged)", db.users["alice"].Status)
+	}
+	if toDatumInt64(db.files[0]["file_status"]) != 2 {
+		t.Fatalf("file status = %v, want 2", db.files[0]["file_status"])
+	}
+}
+
+func TestExamFileAuditReviewRejectsBanOnNotGuilty(t *testing.T) {
+	store, db := newDatumAuthStore(t, nil)
+	seedDatumUser(t, db, "alice", "secret5", "1", false)
+	seedDatumUser(t, db, "bob", "secret5", "1", false)
+	aliceID, bobID := db.seedUserID("alice"), db.seedUserID("bob")
+	seedAuditFile(db, 7603, aliceID, "被举报.pdf", 3, 1, "alice")
+	reportID := seedAuditReport(db, 7603, bobID, "误报", "0")
+	engine := newExamAuditEngine(t, store, 2)
+
+	recorder := datumJSON(t, engine, http.MethodPost, "/exam-file-audit/audit", "", map[string]interface{}{
+		"fileId": 7603, "decision": "approve", "reason": "不实", "banUser": true,
+	})
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("approve+ban status = %d body %s, want 400", recorder.Code, recorder.Body.String())
+	}
+	if db.users["alice"].Status != "1" {
+		t.Fatalf("uploader must not be banned on not-guilty: %q", db.users["alice"].Status)
+	}
+	if toDatumInt64(db.files[0]["file_status"]) != 3 {
+		t.Fatalf("file status must stay 3, got %v", db.files[0]["file_status"])
+	}
+	if auditReportByID(t, db, reportID)["result"] != "0" {
+		t.Fatal("report must stay pending on rejected request")
+	}
+}
+
+func TestExamEbookAuditReviewBanUser(t *testing.T) {
+	store, db := newDatumAuthStore(t, nil)
+	seedDatumUser(t, db, "alice", "secret5", "1", false)
+	seedDatumUser(t, db, "bob", "secret5", "1", false)
+	aliceID, bobID := db.seedUserID("alice"), db.seedUserID("bob")
+	seedAuditEbook(db, 7701, aliceID, "被举报电子书", 3, 1, "alice")
+	seedEbookAuditReport(db, 7701, bobID, "侵权", "0")
+	engine := newExamAuditEngine(t, store, 2)
+
+	data := examAuditData(t, datumJSON(t, engine, http.MethodPost, "/exam-file-audit/audit", "", map[string]interface{}{
+		"kind": "ebook", "fileId": 7701, "decision": "reject", "reason": "属实", "banUser": true,
+	}))
+	if toDatumInt64(data["bannedUserId"]) != aliceID {
+		t.Fatalf("ebook bannedUserId = %v, want %d", data["bannedUserId"], aliceID)
+	}
+	if db.users["alice"].Status != "0" {
+		t.Fatalf("ebook uploader status = %q, want 0", db.users["alice"].Status)
+	}
+	if toDatumInt64(db.ebooks[0]["ebook_status"]) != 2 {
+		t.Fatalf("ebook status = %v, want 2", db.ebooks[0]["ebook_status"])
+	}
+}
+
+func TestExamFileAuditBusinessAuditDescriptors(t *testing.T) {
+	registerDatumBusinessAuditResolver()
+	for _, testCase := range []struct {
+		path   string
+		action string
+	}{
+		{"/api/exam-file-audit/audit", "audit"},
+		{"/api/exam-file-audit/approve", "approve"},
+		{"/api/exam-file-audit/approve-user", "approve-user"},
+		{"/api/exam-file-audit/reject", "reject"},
+	} {
+		descriptor, ok := describeBusinessMutation(http.MethodPost, testCase.path)
+		if !ok {
+			t.Fatalf("%s must be audited", testCase.path)
+		}
+		if descriptor.Resource != "exam-file-audit" || descriptor.Action != testCase.action {
+			t.Fatalf("%s descriptor = %+v", testCase.path, descriptor)
+		}
+	}
+	if _, ok := describeBusinessMutation(http.MethodGet, "/api/exam-file-audit/pending"); ok {
+		t.Fatal("GET pending must not be audited")
+	}
+}
+
 func TestExamFileAuditApproveInvalidatesTreeCache(t *testing.T) {
 	store, db := newDatumAuthStore(t, nil)
 	seedApprovedFile(db, 8000, 7, "已上架.pdf", "高数", 1, 2024, 1)
