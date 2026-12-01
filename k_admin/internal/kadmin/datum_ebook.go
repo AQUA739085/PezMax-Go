@@ -326,17 +326,24 @@ func (s *Store) datumEbookReportCreate(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "举报原因不能为空且不超过 500 字")
 		return
 	}
-	ebook, found, err := datum.NewEbookRepo(s.conn).FindByID(req.EbookID)
+	ebookRepo := datum.NewEbookRepo(s.conn)
+	ebook, found, err := ebookRepo.FindByID(req.EbookID)
 	if err != nil {
 		fail(c, http.StatusInternalServerError, "电子书查询失败")
 		return
 	}
-	if !found || (ebook.EbookStatus != 1 && ebook.UserID != userID) {
+	if !found {
 		fail(c, http.StatusNotFound, "电子书不存在或未上架")
 		return
 	}
 	if ebook.UserID == userID {
 		fail(c, http.StatusBadRequest, "不能举报自己的电子书")
+		return
+	}
+	// 已上架 1 或已进入被举报待复审 3 都允许补充举报（同用户重复由
+	// uk_user_ebook 兜底为 409）；其他状态（待审/已拒绝）不可举报。
+	if ebook.EbookStatus != 1 && ebook.EbookStatus != 3 {
+		fail(c, http.StatusNotFound, "电子书不存在或未上架")
 		return
 	}
 	reportID, err := datum.NewEbookReportRepo(s.conn).Create(req.EbookID, userID, reason, strings.TrimSpace(req.Remark))
@@ -345,6 +352,12 @@ func (s *Store) datumEbookReportCreate(c *gin.Context) {
 			fail(c, http.StatusConflict, "举报已受理，请勿重复举报，若遇到问题请联系管理人员")
 			return
 		}
+		fail(c, http.StatusInternalServerError, "举报提交失败")
+		return
+	}
+	// 与试卷一致：举报提交即置「被举报待复审」（status 3），保留 pending
+	// 举报单供审核工作台复审；复审一次性结清该书全部待处理举报。
+	if err := ebookRepo.SetStatus(req.EbookID, 3, ebook.Reviewer); err != nil {
 		fail(c, http.StatusInternalServerError, "举报提交失败")
 		return
 	}

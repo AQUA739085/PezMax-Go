@@ -137,12 +137,13 @@ func (s *Store) datumReportCreate(c *gin.Context) {
 		return
 	}
 	repo := datum.NewReportRepo(s.conn)
-	file, found, err := datum.NewFileRepo(s.conn).FindByID(req.FileID)
+	fileRepo := datum.NewFileRepo(s.conn)
+	file, found, err := fileRepo.FindByID(req.FileID)
 	if err != nil {
 		fail(c, http.StatusInternalServerError, "文件查询失败")
 		return
 	}
-	if !found || (file.FileStatus != 1 && file.UserID != userID) {
+	if !found {
 		fail(c, http.StatusNotFound, "文件不存在或已删除")
 		return
 	}
@@ -150,8 +151,16 @@ func (s *Store) datumReportCreate(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "不能举报自己的文件")
 		return
 	}
+	// 同一举报人对同一文件的待处理举报只允许一条；该判断放在状态校验之前，
+	// 使文件已进入「被举报待复审」（status 3）时重复举报仍返回 409 而非 404。
 	if pending, found, _ := repo.FindByFileAndReporter(req.FileID, userID); found && pending.Result == "0" {
 		fail(c, http.StatusConflict, "举报已受理，请勿重复举报，若遇到问题请联系管理人员")
+		return
+	}
+	// 已上架 1 或已进入被举报待复审 3 都允许补充举报；同一举报人的重复
+	// 举报已在上面拦为 409。复审会对该文件全部待处理举报一次性结案。
+	if file.FileStatus != 1 && file.FileStatus != 3 {
+		fail(c, http.StatusNotFound, "文件不存在或已删除")
 		return
 	}
 	reportID, err := repo.Create(req.FileID, userID, reason, strings.TrimSpace(req.Remark))
@@ -163,6 +172,13 @@ func (s *Store) datumReportCreate(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, "举报提交失败")
 		return
 	}
+	// 举报提交即把文件置为「被举报待复审」（status 3），保留待处理举报单，
+	// 使审核工作台的被举报队列与复审端点进入正常可达流程；复审再落到 1/2。
+	if err := fileRepo.SetStatus(req.FileID, 3, file.Reviewer); err != nil {
+		fail(c, http.StatusInternalServerError, "举报提交失败")
+		return
+	}
+	s.invalidateDatumFiles()
 	success(c, gin.H{"reportId": reportID})
 }
 
@@ -320,6 +336,13 @@ func (s *Store) datumReportAudit(c *gin.Context) {
 			if notifyErr := datum.NewNotificationRepo(s.conn).CreateTakedownNotification(file.FileID, file.UserID, file.FileName); notifyErr != nil {
 				log.Printf("datum takedown notification failed: %v", notifyErr)
 			}
+		}
+	} else if file, found, fileErr := datum.NewFileRepo(s.conn).FindByID(report.FileID); fileErr == nil && found && file.FileStatus == 3 {
+		// 举报不属实：仅当该文件已无其他待处理举报时才恢复上架，避免把仍有
+		// pending 举报的文件提前放出、令其余举报失管。
+		remaining, pendErr := s.examFileAuditPendingReportIDs(report.FileID)
+		if pendErr == nil && len(remaining) == 0 {
+			_ = datum.NewFileRepo(s.conn).SetStatus(report.FileID, 1, reviewer)
 		}
 	}
 	s.invalidateDatumFiles()

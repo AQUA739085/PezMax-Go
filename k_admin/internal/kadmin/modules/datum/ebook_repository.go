@@ -47,16 +47,16 @@ func (r *EbookRepo) FindByID(ebookID int64) (Ebook, bool, error) {
 
 // EbookPayload carries the writable fields of an ebook row.
 type EbookPayload struct {
-	UserID      int64
-	EbookName   string
-	Author      string
-	Publisher   string
-	EbookURL    string
-	EbookSize   int64
-	EbookFormat string
+	UserID       int64
+	EbookName    string
+	Author       string
+	Publisher    string
+	EbookURL     string
+	EbookSize    int64
+	EbookFormat  string
 	EbookSubject string
-	EbookType   int64
-	Remark      string
+	EbookType    int64
+	Remark       string
 }
 
 // Insert creates a pending ebook row（ebook_status=0，进入与试卷相同的审核渠道）.
@@ -312,6 +312,21 @@ func (r *EbookReportRepo) LatestPendingReport(ebookID int64) (int64, error) {
 		return 0, nil
 	}
 	return ScanInt64(rows[0]["report_id"]), nil
+}
+
+// PendingIDs returns every pending report id of one ebook (newest first), so a
+// single review verdict can settle all outstanding reports for that ebook.
+func (r *EbookReportRepo) PendingIDs(ebookID int64) ([]int64, error) {
+	rows, err := r.conn.Query(`SELECT report_id FROM ptmj_ebook_report WHERE ebook_id = ? AND result = '0'
+		ORDER BY report_id DESC`, ebookID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, ScanInt64(row["report_id"]))
+	}
+	return ids, nil
 }
 
 // EbookReportRow is one entry of the desktop "my ebook reports" list.
