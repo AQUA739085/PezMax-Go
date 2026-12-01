@@ -90,7 +90,7 @@ datum 管理侧写端点全部从 datum 会话切到**管理端 JWT + `requirePe
 
 | # | 任务 | 备注 |
 | --- | --- | --- |
-| 10 | MySQL 3306 → PG ETL：10 张 `ptmj_*` 表，**显式插旧主键**，迁完逐表重置 identity 序列到 `max(id)+1` | 必须脚本化可重跑；数据量约 2500 行。**2026-11-30 核查：仅 `etl_users.sh`（用户/密保）与 `etl_bookmarks.sh`（书签/收藏/举报）两段脚本，10 表未覆盖，本项未完成**（`audit.sh` → `STAT-04`） |
+| 10 | MySQL 3306 → PG ETL：10 张 `ptmj_*` 表，**显式插旧主键**，迁完逐表重置 identity 序列到 `max(id)+1` | 必须脚本化可重跑；数据量约 2500 行。**2026-11-30 核查：仅 `etl_users.sh`（用户/密保）与 `etl_bookmarks.sh`（书签/收藏/举报）两段脚本，10 表未覆盖，本项未完成**（`audit.sh` → `STAT-08`） |
 | 11 | MinIO `mc mirror` 旧桶 → 新桶 | bucket 名沿用 `ptmj`；核对对象数与总大小；新侧初始化公共读 policy。**2026-11-30 核查：无对应脚本** |
 | 12 | 存量 `file_url` 批量 UPDATE（localhost/内网 → 公网前缀） | **可延后**：未执行前桌面端 `utils/url.js` 本地兜底继续生效；新上传由 `fileurl.Builder` 保证正确 |
 | 13 | 桌面端冒烟切换：老账号登录 → 文件树 → **下载一个旧 ID 文件** → 上传新文件 | 旧 MySQL + 旧后端保留作回滚，稳定后再切生产 |

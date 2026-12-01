@@ -3,7 +3,7 @@
 > 核查日期：2026-11-30。<br>
 > 核查对象：`PezMax/PezMax-Go` 基线 `upstream/main@0c6c4c4`（`build(desktop): macOS 仅发布 Apple Silicon 版本`）。<br>
 > 方法：本机真实起 PostgreSQL 16 / Redis 7 / MinIO + `k_admin`，用 curl、psql、redis-cli 与独立桌面仓静态调用交叉核对；每条结论只落在「已验证 / 未实现 / 文档过期 / 假绿」四类。<br>
-> 重跑脚本：`bash deploy/tests/audit.sh`（凭据全部读 `.env` / `k_admin/.env`，不写死密码；`--keep`、`--skip-redis`、`--skip-manifest` 可选）。<br>
+> 重跑脚本：`bash deploy/tests/audit.sh`（凭据全部读 `.env` / `k_admin/.env`，不写死密码；`--keep`、`--stop-redis`、`--skip-manifest` 可选；停 Redis 的 CACHE-04~08 段默认跳过，需显式 `--stop-redis`，本次运行使用了该参数）。<br>
 > 「文档原话」列的行号指向基线 `0c6c4c4` 的文档；本次校正后行号会变化，复核时以基线为准。<br>
 > 核查报告不影响业务代码、schema 与 CI；发现的问题只登记，不在本卡修复。
 
@@ -15,6 +15,7 @@
   1. `GET /exam-file-audit/reported` 被举报复审队列：正常流程不可达。举报提交不改变 `file_status`，而队列要求 `file_status=3` 且存在待处理举报；`/datum/report/audit` 判属实时直接把文件置 3 并结案同一条举报，队列仍为空。
   2. `POST /exam-file-audit/audit` 复审端点：正常流程不可达（要求 `file_status=3` 且仍有待处理举报，二者互斥），只有人工改库造出前置状态才能调通。
   3. 「datum 七大子模块…已全部落地并通过 E2E」：审核工作台没有任何测试文件，CI 只跑默认单测，需要 `KADMIN_TEST_LIVE_URL` 的真库回归在 CI 中不会执行。
+- 编号说明：§7 的 `STAT-*` 是报告条目编号，与 `audit.sh` 断言编号是两套体系（如报告 STAT-04=ETL 对应脚本 STAT-08）；完整对照表见 §7 开头。
 - 启动与偏差：
   - compose 起 `postgres` / `redis` / `minio` / `minio-init`；`kadmin` 用 `cd k_admin && go run .` 跑在 `127.0.0.1:9033`，环境变量与 compose 对齐。原因是 `docker compose --profile app build kadmin` 在 apt 安装 LibreOffice 阶段退出码 100（基础镜像已拉到本地），与业务代码无关。
   - `minio/minio:latest` 已从公开镜像仓移除，compose 原样启动会拉取失败；本次用 `cgr.dev/chainguard/minio:latest`（内含 `mc`，MinIO RELEASE.2026-11-23）本地重打 `minio/minio:latest` 标签完成启动。该偏差本身是核查发现，见 `STAT-05`。
@@ -100,6 +101,8 @@
 
 ## 7. 文档与工程面（静态图）
 
+> 编号对照：本节 `STAT-*` 是报告条目编号，与 `audit.sh` 断言编号为两套体系——报告 STAT-01↔脚本 STAT-01、STAT-02↔脚本 STAT-02、STAT-03↔脚本 STAT-03、STAT-04↔脚本 STAT-08（ETL）、STAT-05↔脚本 STAT-09（MinIO 镜像）；STAT-06~STAT-09 为静态阅读结论，没有对应的脚本断言。
+
 | 条目 | 文档原话 | 实际 | 证据 | 结论 |
 |---|---|---|---|---|
 | STAT-01 generated 模块数 | 「codegen 管理面 9 个 generated 视图已就位」（`docs/pezmax-remaining-tasks.md:10,75`）；「9 个管理页入口」（`:68`） | 14 个 generated 目录，registry 实际注册 13 个（product 目录未注册）；`/business` 下管理页菜单 14 条（含审核工作台）：bookmark、bookmark_favorite、bookmark_report、ebook、ebook_download、ebook_favorite、ebook_report、file、file_download、notification、platform_user、report、user_security | `find k_admin/internal/kadmin/generated -mindepth 1 -maxdepth 1 -type d \| wc -l` → `14`；`k_admin/internal/kadmin/generated/registry.go:7-19,35-143`（13 个 `Register`，无 product）；`psql "SELECT count(*) FROM goadmin_menu WHERE parent_id=26"` → `14`；`audit.sh → STAT-01` | 文档过期 |
@@ -107,10 +110,10 @@
 | STAT-03 Swagger 端点数 | 「新增 `swagger_datum.go`：77 个 datum 桌面端端点」（`docs/pezmax-remaining-tasks.md:71,153`） | 实际 91 条 `@Router` 注解（审核工作台/电子书新增后未回填数字） | `k_admin/internal/kadmin/swagger_datum.go:22,982`（首尾 `@Router`）；`grep -rh '@Router' k_admin/internal/kadmin/swagger_datum.go \| sort -u \| wc -l` → `91`；`audit.sh → STAT-03` | 文档过期 |
 | STAT-04 ETL 覆盖 | 「10 张 `ptmj_*` 表必须脚本化…」（`docs/pezmax-remaining-tasks.md:133`；#10~#14） | 仅有 `etl_users.sh`（用户/密保）与 `etl_bookmarks.sh`（书签/收藏/举报），MinIO 镜像、URL 重写、冒烟切换未做 | `k_admin/sql/etl_users.sh:1`、`k_admin/sql/etl_bookmarks.sh:1`；`find k_admin -iname '*mirror*' -o -iname '*etl*'` → 仅这两个脚本；`audit.sh → STAT-08` | 未实现 |
 | STAT-05 MinIO 镜像 | README 启动方式 `docker compose --profile app up -d --build`（`README.md:341`），compose 使用 `minio/minio:latest`（`docker-compose.yml:55,76`） | `minio/minio:latest` 已无法从公开仓解析，原样启动会失败；本次用 Chainguard 镜像重打标签才起来 | `README.md:341`、`docker-compose.yml:55,76`；`docker manifest inspect minio/minio:latest` 失败；`audit.sh → STAT-09`；本机 `docker image inspect minio/minio:latest` 为本地重打标签 | 文档过期（部署说明需更新） |
-| STAT-06 电子书占位表 | 「`ptmj_ebook`/`ptmj_ebook_download`/`ptmj_ebook_favorite` 三张占位表无任何运行时消费方」（`docs/pezmax-next-tasks.md:52`） | 已过期：`datum_ebook.go` 使用 `ptmj_ebook`、`ptmj_ebook_download`、`ptmj_ebook_favorite` 等；审核工作台 ebook 分支直接查询 `ptmj_ebook`/`ptmj_ebook_report` | `k_admin/internal/kadmin/datum_ebook.go:21,29,149,437`；`exam_file_audit.go:604-724` | 文档过期 |
-| STAT-07 批量删除 | 「`DELETE /datum/file/:fileId`、`DELETE /datum/user/{userId}` 仅支持单个 ID，Java 契约为 `{fileIds}`/`{userIds}` 批量」（`docs/pezmax-remaining-tasks.md:107`） | 仍为单 ID 路由（`DELETE /datum/file/:fileId`；用户删除走 `/*rest` 单 ID 分发） | `k_admin/internal/kadmin/datum_file.go:208`；`datum_user_auth.go:405-427` | 未实现 |
-| STAT-08 独立直传 | 「`POST /datum/file/upload` 独立直传…仅当 #15 需要附件直传时实现」（`docs/pezmax-remaining-tasks.md:112`） | 未注册该路由；`/datum/file` POST 仅 multipart 落库上传 | `k_admin/internal/kadmin/datum_file.go:201-214`；`grep -n 'file/upload' datum_file.go` → 0 | 未实现 |
-| STAT-09 XSS 请求体过滤 | 「kadmin 仅审计字段脱敏，无请求体清洗…评估后决定」（`docs/pezmax-remaining-tasks.md:113`） | 未发现请求体 XSS 清洗中间件；结论保持未实现 | `k_admin/internal/kadmin/app.go:105`、`k_admin/internal/kadmin/datum_auth.go:19`（中间件链无 XSS 清洗）；`grep -rn "XssFilter\|xss" k_admin/internal/kadmin` → 无请求体清洗实现 | 未实现（清单准确，待评估） |
+| STAT-06 电子书占位表 | 「`ptmj_ebook`/`ptmj_ebook_download`/`ptmj_ebook_favorite` 三张占位表无任何运行时消费方」（`docs/pezmax-next-tasks.md:52`） | 已过期：`datum_ebook.go` 使用 `ptmj_ebook`、`ptmj_ebook_download`、`ptmj_ebook_favorite` 等；审核工作台 ebook 分支直接查询 `ptmj_ebook`/`ptmj_ebook_report` | `k_admin/internal/kadmin/datum_ebook.go:21,29,149,437`；`exam_file_audit.go:604-724`（静态阅读，无脚本断言） | 文档过期 |
+| STAT-07 批量删除 | 「`DELETE /datum/file/:fileId`、`DELETE /datum/user/{userId}` 仅支持单个 ID，Java 契约为 `{fileIds}`/`{userIds}` 批量」（`docs/pezmax-remaining-tasks.md:107`） | 仍为单 ID 路由（`DELETE /datum/file/:fileId`；用户删除走 `/*rest` 单 ID 分发） | `k_admin/internal/kadmin/datum_file.go:208`；`datum_user_auth.go:405-427`（静态阅读，无脚本断言） | 未实现 |
+| STAT-08 独立直传 | 「`POST /datum/file/upload` 独立直传…仅当 #15 需要附件直传时实现」（`docs/pezmax-remaining-tasks.md:112`） | 未注册该路由；`/datum/file` POST 仅 multipart 落库上传 | `k_admin/internal/kadmin/datum_file.go:201-214`；`grep -n 'file/upload' datum_file.go` → 0（静态阅读，无脚本断言） | 未实现 |
+| STAT-09 XSS 请求体过滤 | 「kadmin 仅审计字段脱敏，无请求体清洗…评估后决定」（`docs/pezmax-remaining-tasks.md:113`） | 未发现请求体 XSS 清洗中间件；结论保持未实现 | `k_admin/internal/kadmin/app.go:105`、`k_admin/internal/kadmin/datum_auth.go:19`（中间件链无 XSS 清洗）；`grep -rn "XssFilter\|xss" k_admin/internal/kadmin` → 无请求体清洗实现（静态阅读，无脚本断言） | 未实现（清单准确，待评估） |
 
 ## 8. 新发现（不计入四类，建议另行立项）
 
@@ -134,7 +137,7 @@ cp k_admin/.env.example k_admin/.env
 # 填入本机随机凭据；不要提交 .env
 docker compose up -d postgres redis minio minio-init
 (cd k_admin && go run .) &
-bash deploy/tests/audit.sh
+bash deploy/tests/audit.sh            # 缓存停机段需显式追加 --stop-redis
 ```
 
 脚本输出约定：`PASS` 为已验证断言，`FIND` 为核查结论（文档过期/未实现/假绿），`ERROR` 才表示环境或断言异常；本次运行 `script_errors=0`。脚本退出时删除本次随机用户及其文件/举报/下载/通知/密保行，MinIO 对象保留在本地桶中。
