@@ -257,8 +257,31 @@ function buildQuery() {
   return query;
 }
 
+function normalizeQuery(source: Record<string, unknown>) {
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (typeof value === 'string' && value !== '') result[key] = value;
+  }
+  return result;
+}
+
+function sameQuery(a: Record<string, string>, b: Record<string, string>) {
+  const keys = Object.keys(a).sort();
+  const otherKeys = Object.keys(b).sort();
+  return (
+    keys.join(',') === otherKeys.join(',') &&
+    keys.every((key) => a[key] === b[key])
+  );
+}
+
+/** 返回 true 表示触发了路由跳转，页面会重挂载并自动拉取。 */
 function syncQuery() {
-  void router.replace({ query: buildQuery() });
+  const query = buildQuery();
+  if (sameQuery(query, normalizeQuery(route.query))) {
+    return false;
+  }
+  void router.replace({ query });
+  return true;
 }
 
 function queryString(key: string) {
@@ -343,8 +366,7 @@ function refreshAll() {
 
 function search() {
   page.value = 1;
-  syncQuery();
-  refreshAll();
+  if (!syncQuery()) refreshAll();
 }
 
 function resetSearch() {
@@ -371,13 +393,11 @@ function resetSearch() {
 function handleTableChange(paginationValue: TablePagination) {
   page.value = paginationValue.current ?? 1;
   pageSize.value = paginationValue.pageSize ?? 20;
-  syncQuery();
-  void fetchList();
+  if (!syncQuery()) void fetchList();
 }
 
 function handleRecentDaysChange() {
-  syncQuery();
-  void fetchStats();
+  if (!syncQuery()) void fetchStats();
 }
 
 const detailOpen = ref(false);
