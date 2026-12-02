@@ -10,16 +10,17 @@
   - 文本读取与 PDF 加载都有超时提示，避免后台小水管被单文件拖死。
 -->
 <script setup lang="ts">
-import { DownloadOutlined, FileTextOutlined } from '@ant-design/icons-vue';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
+
+import { DownloadOutlined, FileTextOutlined } from '@ant-design/icons-vue';
 
 import FilePreviewPager from './FilePreviewPager.vue';
 
 type PreviewKind = 'image' | 'pdf' | 'text' | 'unsupported';
 
 const props = defineProps<{
-  fileName: string;
   fileFormat: string;
+  fileName: string;
   fileUrl?: string;
 }>();
 
@@ -33,7 +34,7 @@ const SLOW_HINT_MS = 15_000;
 
 function previewKindOf(format: string): PreviewKind {
   const ext = format.toLowerCase();
-  if (['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(ext)) return 'image';
+  if (['gif', 'jpeg', 'jpg', 'png', 'webp'].includes(ext)) return 'image';
   if (ext === 'pdf') return 'pdf';
   if (ext === 'txt' || ext === 'md') return 'text';
   return 'unsupported';
