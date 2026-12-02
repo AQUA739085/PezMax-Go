@@ -6,6 +6,7 @@ export interface File {
   userId: number;
   fileName: string;
   fileUrl: string;
+  previewUrl: string;
   fileSize: number;
   fileFormat: string;
   fileYear: number;
@@ -45,17 +46,27 @@ export interface FileFilters {
   page?: number;
   pageSize?: number;
   keyword?: string;
+  fileId?: number;
+  user?: string;
   fileName?: string;
   fileUrl?: string;
   fileFormat?: string;
+  fileType?: number;
+  fileYear?: number;
   fileSchool?: string;
   fileSubject?: string;
+  fileStatus?: number;
+  delFlag?: number;
   reviewer?: string;
   createBy?: string;
   createTime?: string;
+  createTimeStart?: string;
+  createTimeEnd?: string;
   updateBy?: string;
   updateTime?: string;
   remark?: string;
+  sortBy?: string;
+  sortOrder?: 'asc' | 'desc';
 }
 
 export interface PageResult<T> {

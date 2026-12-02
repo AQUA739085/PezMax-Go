@@ -5,10 +5,12 @@ package file
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/GoAdminGroup/go-admin/internal/kadmin/platform/fileurl"
 	"github.com/GoAdminGroup/go-admin/modules/db"
 )
 
@@ -33,7 +35,7 @@ func (r *repository) list(filter FileFilter) (FilePage, error) {
 		total = toInt64(countRows[0]["count"])
 	}
 	queryArgs := append(append([]interface{}{}, args...), filter.PageSize, (filter.Page-1)*filter.PageSize)
-	rows, err := r.conn.Query(`SELECT file_id, user_id, file_name, file_url, file_size, file_format, file_year, file_type, file_school, file_subject, reviewer, file_status, del_flag, create_by, create_time, update_by, update_time, remark FROM public.ptmj_file `+where+` ORDER BY file_id DESC LIMIT ? OFFSET ?`, queryArgs...)
+	rows, err := r.conn.Query(`SELECT file_id, user_id, file_name, file_url, file_size, file_format, file_year, file_type, file_school, file_subject, reviewer, file_status, del_flag, create_by, create_time, update_by, update_time, remark FROM public.ptmj_file `+where+` ORDER BY `+fileOrderBy(filter)+` LIMIT ? OFFSET ?`, queryArgs...)
 	if err != nil {
 		return FilePage{}, err
 	}
@@ -45,8 +47,16 @@ func (r *repository) list(filter FileFilter) (FilePage, error) {
 }
 
 func fileWhere(filter FileFilter) (string, []interface{}) {
-	conditions := make([]string, 0, 4)
-	args := make([]interface{}, 0, 4)
+	conditions := make([]string, 0, 16)
+	args := make([]interface{}, 0, 16)
+	if filter.FileId != nil {
+		conditions = append(conditions, `file_id = ?`)
+		args = append(args, *filter.FileId)
+	}
+	if filter.User != "" {
+		conditions = append(conditions, `(CAST(user_id AS TEXT) = ? OR CAST(create_by AS TEXT) ILIKE ? OR EXISTS (SELECT 1 FROM public.ptmj_user u WHERE u.user_id = public.ptmj_file.user_id AND CAST(u.user_name AS TEXT) ILIKE ?))`)
+		args = append(args, filter.User, "%"+filter.User+"%", "%"+filter.User+"%")
+	}
 	if filter.Keyword != "" {
 		conditions = append(conditions, "(CAST(file_name AS TEXT) ILIKE ? OR CAST(file_url AS TEXT) ILIKE ? OR CAST(file_format AS TEXT) ILIKE ? OR CAST(file_school AS TEXT) ILIKE ? OR CAST(file_subject AS TEXT) ILIKE ? OR CAST(reviewer AS TEXT) ILIKE ? OR CAST(create_by AS TEXT) ILIKE ? OR CAST(create_time AS TEXT) ILIKE ? OR CAST(update_by AS TEXT) ILIKE ? OR CAST(update_time AS TEXT) ILIKE ? OR CAST(remark AS TEXT) ILIKE ?)")
 		args = append(args, "%"+filter.Keyword+"%", "%"+filter.Keyword+"%", "%"+filter.Keyword+"%", "%"+filter.Keyword+"%", "%"+filter.Keyword+"%", "%"+filter.Keyword+"%", "%"+filter.Keyword+"%", "%"+filter.Keyword+"%", "%"+filter.Keyword+"%", "%"+filter.Keyword+"%", "%"+filter.Keyword+"%")
@@ -63,6 +73,14 @@ func fileWhere(filter FileFilter) (string, []interface{}) {
 		conditions = append(conditions, `CAST(file_format AS TEXT) ILIKE ?`)
 		args = append(args, "%"+filter.FileFormat+"%")
 	}
+	if filter.FileType != nil {
+		conditions = append(conditions, `file_type = ?`)
+		args = append(args, *filter.FileType)
+	}
+	if filter.FileYear != nil {
+		conditions = append(conditions, `file_year = ?`)
+		args = append(args, *filter.FileYear)
+	}
 	if filter.FileSchool != "" {
 		conditions = append(conditions, `CAST(file_school AS TEXT) ILIKE ?`)
 		args = append(args, "%"+filter.FileSchool+"%")
@@ -75,6 +93,14 @@ func fileWhere(filter FileFilter) (string, []interface{}) {
 		conditions = append(conditions, `CAST(reviewer AS TEXT) ILIKE ?`)
 		args = append(args, "%"+filter.Reviewer+"%")
 	}
+	if filter.FileStatus != nil {
+		conditions = append(conditions, `file_status = ?`)
+		args = append(args, *filter.FileStatus)
+	}
+	if filter.DelFlag != nil {
+		conditions = append(conditions, `del_flag = ?`)
+		args = append(args, *filter.DelFlag)
+	}
 	if filter.CreateBy != "" {
 		conditions = append(conditions, `CAST(create_by AS TEXT) ILIKE ?`)
 		args = append(args, "%"+filter.CreateBy+"%")
@@ -82,6 +108,14 @@ func fileWhere(filter FileFilter) (string, []interface{}) {
 	if filter.CreateTime != "" {
 		conditions = append(conditions, `CAST(create_time AS TEXT) ILIKE ?`)
 		args = append(args, "%"+filter.CreateTime+"%")
+	}
+	if filter.CreateTimeStart != "" {
+		conditions = append(conditions, `create_time >= ?`)
+		args = append(args, filter.CreateTimeStart)
+	}
+	if filter.CreateTimeEnd != "" {
+		conditions = append(conditions, `create_time < ?`)
+		args = append(args, filter.CreateTimeEnd)
 	}
 	if filter.UpdateBy != "" {
 		conditions = append(conditions, `CAST(update_by AS TEXT) ILIKE ?`)
@@ -99,6 +133,28 @@ func fileWhere(filter FileFilter) (string, []interface{}) {
 		return "", args
 	}
 	return "WHERE " + strings.Join(conditions, " AND "), args
+}
+
+// fileOrderBy maps request sort keys to a closed allowlist; sort direction is
+// never taken from the request verbatim.
+func fileOrderBy(filter FileFilter) string {
+	columns := map[string]string{
+		"fileId":     "file_id",
+		"fileName":   "file_name",
+		"fileSize":   "file_size",
+		"fileYear":   "file_year",
+		"createTime": "create_time",
+		"updateTime": "update_time",
+	}
+	column, ok := columns[filter.SortBy]
+	if !ok {
+		return "file_id DESC"
+	}
+	direction := "DESC"
+	if strings.EqualFold(filter.SortOrder, "asc") {
+		direction = "ASC"
+	}
+	return column + " " + direction
 }
 
 func (r *repository) findByID(id int64) (File, bool, error) {
@@ -161,6 +217,7 @@ func mapFile(row map[string]interface{}) File {
 		UserId:      toInt64(row["user_id"]),
 		FileName:    toString(row["file_name"]),
 		FileUrl:     toString(row["file_url"]),
+		PreviewUrl:  filePreviewURL(toString(row["file_url"])),
 		FileSize:    toInt64(row["file_size"]),
 		FileFormat:  toString(row["file_format"]),
 		FileYear:    toInt64(row["file_year"]),
@@ -272,4 +329,48 @@ func optionalTime(value string) interface{} {
 		return nil
 	}
 	return value
+}
+
+// filePreviewURL exposes minio:// rows as the public HTTP object URL while
+// leaving file_url untouched for the edit form. The fallback mirrors
+// datumReadableFileURL so local compose and production agree.
+func filePreviewURL(stored string) string {
+	trimmed := strings.TrimSpace(stored)
+	if !strings.HasPrefix(strings.ToLower(trimmed), "minio://") {
+		return stored
+	}
+	bucket, objectKey, err := fileurl.Parse(trimmed)
+	if err != nil {
+		return stored
+	}
+	base := strings.TrimSpace(os.Getenv("KADMIN_MINIO_PUBLIC_BASE"))
+	if base == "" {
+		scheme := "http"
+		if envBool("KADMIN_MINIO_USE_SSL") {
+			scheme = "https"
+		}
+		endpoint := strings.TrimSpace(os.Getenv("KADMIN_MINIO_ENDPOINT"))
+		if endpoint == "" {
+			endpoint = "127.0.0.1:19000"
+		}
+		if strings.Contains(endpoint, "://") {
+			base = strings.TrimRight(endpoint, "/")
+		} else {
+			base = scheme + "://" + strings.TrimRight(endpoint, "/")
+		}
+	}
+	builder, err := fileurl.NewBuilder(bucket, base)
+	if err != nil {
+		return stored
+	}
+	readable, err := builder.ObjectURL(objectKey)
+	if err != nil {
+		return stored
+	}
+	return readable
+}
+
+func envBool(key string) bool {
+	value := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	return value == "1" || value == "true" || value == "yes"
 }

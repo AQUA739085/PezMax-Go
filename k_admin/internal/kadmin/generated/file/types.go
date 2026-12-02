@@ -16,6 +16,7 @@ type File struct {
 	UserId      int64  `json:"userId"`
 	FileName    string `json:"fileName"`
 	FileUrl     string `json:"fileUrl"`
+	PreviewUrl  string `json:"previewUrl"`
 	FileSize    int64  `json:"fileSize"`
 	FileFormat  string `json:"fileFormat"`
 	FileYear    int64  `json:"fileYear"`
@@ -54,20 +55,30 @@ type FilePayload struct {
 
 // FileFilter carries the list query parameters.
 type FileFilter struct {
-	Page        int    `json:"page"`
-	PageSize    int    `json:"pageSize"`
-	Keyword     string `json:"keyword"`
-	FileName    string `json:"fileName"`
-	FileUrl     string `json:"fileUrl"`
-	FileFormat  string `json:"fileFormat"`
-	FileSchool  string `json:"fileSchool"`
-	FileSubject string `json:"fileSubject"`
-	Reviewer    string `json:"reviewer"`
-	CreateBy    string `json:"createBy"`
-	CreateTime  string `json:"createTime"`
-	UpdateBy    string `json:"updateBy"`
-	UpdateTime  string `json:"updateTime"`
-	Remark      string `json:"remark"`
+	Page            int    `json:"page"`
+	PageSize        int    `json:"pageSize"`
+	Keyword         string `json:"keyword"`
+	FileId          *int64 `json:"fileId"`
+	User            string `json:"user"`
+	FileName        string `json:"fileName"`
+	FileUrl         string `json:"fileUrl"`
+	FileFormat      string `json:"fileFormat"`
+	FileType        *int64 `json:"fileType"`
+	FileYear        *int64 `json:"fileYear"`
+	FileSchool      string `json:"fileSchool"`
+	FileSubject     string `json:"fileSubject"`
+	FileStatus      *int64 `json:"fileStatus"`
+	DelFlag         *int64 `json:"delFlag"`
+	Reviewer        string `json:"reviewer"`
+	CreateBy        string `json:"createBy"`
+	CreateTime      string `json:"createTime"`
+	CreateTimeStart string `json:"createTimeStart"`
+	CreateTimeEnd   string `json:"createTimeEnd"`
+	UpdateBy        string `json:"updateBy"`
+	UpdateTime      string `json:"updateTime"`
+	Remark          string `json:"remark"`
+	SortBy          string `json:"sortBy"`
+	SortOrder       string `json:"sortOrder"`
 }
 
 // FilePage is a paginated list result.

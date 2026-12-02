@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/GoAdminGroup/go-admin/internal/kadmin/transport/httpx"
 	"github.com/GoAdminGroup/go-admin/modules/db"
@@ -66,15 +67,40 @@ type handler struct {
 // @Param page query int false "页码"
 // @Param pageSize query int false "每页数量"
 // @Param keyword query string false "关键词"
+// @Param fileId query int false "文件 ID（精确）"
+// @Param user query string false "上传用户（ID 或用户名）"
+// @Param fileType query int false "文件类型"
+// @Param fileYear query int false "文件年份"
+// @Param fileStatus query int false "文件状态（0 未审核/1 通过/2 未通过/3 被举报）"
+// @Param delFlag query int false "删除标记（0 未删除/1 已删除）"
+// @Param createTimeStart query string false "创建时间起（YYYY-MM-DD）"
+// @Param createTimeEnd query string false "创建时间止（YYYY-MM-DD，含当天）"
+// @Param sortBy query string false "排序字段（fileId/fileName/fileSize/fileYear/createTime/updateTime）"
+// @Param sortOrder query string false "排序方向（asc/desc）"
 // @Success 200 {object} object
 // @Failure 401 {object} object
 // @Failure 403 {object} object
 // @Router /exam-files [get]
 func (h *handler) list(c *gin.Context) {
+	filter, message := parseFileListFilter(c)
+	if message != "" {
+		httpx.Fail(c, http.StatusBadRequest, message)
+		return
+	}
+	page, err := h.repo.list(filter)
+	if err != nil {
+		httpx.Fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	httpx.Success(c, page)
+}
+
+func parseFileListFilter(c *gin.Context) (FileFilter, string) {
 	filter := FileFilter{
 		Page:        positiveInt(c.Query("page"), 1),
 		PageSize:    positiveInt(c.Query("pageSize"), 20),
 		Keyword:     truncate(c.Query("keyword"), 100),
+		User:        truncate(c.Query("user"), 100),
 		FileName:    truncate(c.Query("fileName"), 100),
 		FileUrl:     truncate(c.Query("fileUrl"), 100),
 		FileFormat:  truncate(c.Query("fileFormat"), 100),
@@ -86,16 +112,75 @@ func (h *handler) list(c *gin.Context) {
 		UpdateBy:    truncate(c.Query("updateBy"), 100),
 		UpdateTime:  truncate(c.Query("updateTime"), 100),
 		Remark:      truncate(c.Query("remark"), 100),
+		SortBy:      strings.TrimSpace(c.Query("sortBy")),
+		SortOrder:   strings.TrimSpace(c.Query("sortOrder")),
 	}
 	if filter.PageSize > 100 {
 		filter.PageSize = 100
 	}
-	page, err := h.repo.list(filter)
-	if err != nil {
-		httpx.Fail(c, http.StatusInternalServerError, err.Error())
-		return
+	if raw := strings.TrimSpace(c.Query("fileId")); raw != "" {
+		fileID, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || fileID <= 0 {
+			return filter, "fileId 参数不合法"
+		}
+		filter.FileId = &fileID
 	}
-	httpx.Success(c, page)
+	for name, target := range map[string]**int64{
+		"fileType":   &filter.FileType,
+		"fileYear":   &filter.FileYear,
+		"fileStatus": &filter.FileStatus,
+		"delFlag":    &filter.DelFlag,
+	} {
+		value, message := optionalQueryInt(c, name)
+		if message != "" {
+			return filter, message
+		}
+		*target = value
+	}
+	start, startTime, message := queryDay(c.Query("createTimeStart"), false)
+	if message != "" {
+		return filter, message
+	}
+	end, endTime, message := queryDay(c.Query("createTimeEnd"), true)
+	if message != "" {
+		return filter, message
+	}
+	if startTime != nil && endTime != nil && !startTime.Before(*endTime) {
+		return filter, "createTimeStart 不能晚于 createTimeEnd"
+	}
+	filter.CreateTimeStart = start
+	filter.CreateTimeEnd = end
+	return filter, ""
+}
+
+func optionalQueryInt(c *gin.Context, name string) (*int64, string) {
+	raw := strings.TrimSpace(c.Query(name))
+	if raw == "" {
+		return nil, ""
+	}
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || value < 0 {
+		return nil, name + " 参数不合法"
+	}
+	return &value, ""
+}
+
+// queryDay normalizes YYYY-MM-DD to an inclusive day bound. The end bound is
+// exclusive (next day 00:00:00) so rows on the last day are not dropped.
+func queryDay(raw string, endOfDay bool) (string, *time.Time, string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil, ""
+	}
+	parsed, err := time.ParseInLocation("2006-01-02", raw, time.Local)
+	if err != nil {
+		return "", nil, "日期格式必须为 YYYY-MM-DD"
+	}
+	bound := parsed
+	if endOfDay {
+		bound = parsed.AddDate(0, 0, 1)
+	}
+	return bound.Format("2006-01-02 15:04:05"), &bound, ""
 }
 
 // swaggerGetFile documents GET /exam-files/{id}.
