@@ -49,6 +49,7 @@ const probing = ref(false);
 const probed = ref(false);
 const oversize = ref(false);
 const probeFailed = ref(false);
+const probeHttpError = ref('');
 const textLoading = ref(false);
 const textContent = ref('');
 const textError = ref('');
@@ -88,6 +89,7 @@ function reset() {
   probed.value = false;
   oversize.value = false;
   probeFailed.value = false;
+  probeHttpError.value = '';
   textLoading.value = false;
   textContent.value = '';
   textError.value = '';
@@ -106,11 +108,19 @@ async function probeSize(url: string) {
   probing.value = true;
   oversize.value = false;
   probeFailed.value = false;
+  probeHttpError.value = '';
   try {
     const response = await fetch(url, {
       method: 'HEAD',
       signal: controller.signal,
     });
+    if (response.status === 405) {
+      // 服务端不支持 HEAD 时继续走实际加载，不误判为坏链。
+      probeFailed.value = true;
+    } else if (response.status >= 400) {
+      probeHttpError.value = `文件无法访问（HTTP ${response.status}）`;
+      return;
+    }
     const length = Number(response.headers.get('content-length') ?? '');
     if (Number.isFinite(length) && length > limitBytes.value) {
       oversize.value = true;
@@ -221,6 +231,15 @@ onBeforeUnmount(reset);
     <div v-else-if="oversize" class="file-preview-empty">
       <FileTextOutlined class="file-preview-empty-icon" />
       <p>文件超过 {{ formatBytes(limitBytes) }}，请下载后查看</p>
+      <a-button :href="fileUrl" download target="_blank" type="primary">
+        <DownloadOutlined />
+        下载查看
+      </a-button>
+    </div>
+
+    <div v-else-if="probeHttpError" class="file-preview-empty">
+      <FileTextOutlined class="file-preview-empty-icon" />
+      <p>{{ probeHttpError }}</p>
       <a-button :href="fileUrl" download target="_blank" type="primary">
         <DownloadOutlined />
         下载查看
