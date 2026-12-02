@@ -179,6 +179,24 @@ function readQuery() {
   sortOrder.value = queryText(query.sortOrder) === 'asc' ? 'asc' : 'desc';
 }
 
+function normalizeQuery(source: Record<string, unknown>) {
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (typeof value === 'string' && value !== '') result[key] = value;
+  }
+  return result;
+}
+
+function sameQuery(a: Record<string, string>, b: Record<string, string>) {
+  const keys = Object.keys(a).sort();
+  const otherKeys = Object.keys(b).sort();
+  return (
+    keys.join(',') === otherKeys.join(',') &&
+    keys.every((key) => a[key] === b[key])
+  );
+}
+
+/** 返回 true 表示触发了路由跳转，页面会重挂载并自动拉取。 */
 function syncQuery() {
   const query: Record<string, string> = {};
   const textFields: Record<string, string> = {
@@ -203,7 +221,11 @@ function syncQuery() {
     query.sortBy = sortBy.value;
     query.sortOrder = sortOrder.value;
   }
+  if (sameQuery(query, normalizeQuery(route.query))) {
+    return false;
+  }
   void router.replace({ query });
+  return true;
 }
 
 function buildListFilters(): FileFilters {
@@ -251,8 +273,7 @@ function search() {
     return;
   }
   page.value = 1;
-  syncQuery();
-  void fetchList();
+  if (!syncQuery()) void fetchList();
 }
 
 function resetSearch() {
@@ -269,8 +290,7 @@ function resetSearch() {
   page.value = 1;
   sortBy.value = 'fileId';
   sortOrder.value = 'desc';
-  syncQuery();
-  void fetchList();
+  if (!syncQuery()) void fetchList();
 }
 
 const columns = computed(() =>
@@ -350,19 +370,30 @@ function handleTableChange(
   _tableFilters: unknown,
   sorter: SortEvent,
 ) {
-  page.value = paginationValue.current ?? 1;
-  pageSize.value = paginationValue.pageSize ?? 20;
+  const nextPage = paginationValue.current ?? 1;
+  const nextPageSize = paginationValue.pageSize ?? 20;
   const single = Array.isArray(sorter) ? sorter[0] : sorter;
   const columnKey = String(single?.columnKey ?? single?.field ?? '');
+  let nextSortBy = 'fileId';
+  let nextSortOrder: SortOrder = 'desc';
   if (single?.order && SORTABLE_KEYS.includes(columnKey)) {
-    sortBy.value = columnKey;
-    sortOrder.value = single.order === 'ascend' ? 'asc' : 'desc';
-  } else {
-    sortBy.value = 'fileId';
-    sortOrder.value = 'desc';
+    nextSortBy = columnKey;
+    nextSortOrder = single.order === 'ascend' ? 'asc' : 'desc';
   }
-  syncQuery();
-  void fetchList();
+  // 受控 sortOrder 回写会让 antd 再发一次 change，参数没变时不重复请求。
+  if (
+    nextPage === page.value &&
+    nextPageSize === pageSize.value &&
+    nextSortBy === sortBy.value &&
+    nextSortOrder === sortOrder.value
+  ) {
+    return;
+  }
+  page.value = nextPage;
+  pageSize.value = nextPageSize;
+  sortBy.value = nextSortBy;
+  sortOrder.value = nextSortOrder;
+  if (!syncQuery()) void fetchList();
 }
 
 const previewOpen = ref(false);
