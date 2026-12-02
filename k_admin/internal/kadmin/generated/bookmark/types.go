@@ -51,21 +51,42 @@ type BookmarkPayload struct {
 
 // BookmarkFilter carries the list query parameters.
 type BookmarkFilter struct {
-	Page         int    `json:"page"`
-	PageSize     int    `json:"pageSize"`
-	Keyword      string `json:"keyword"`
-	Url          string `json:"url"`
-	Title        string `json:"title"`
-	Description  string `json:"description"`
-	CoverImage   string `json:"coverImage"`
-	Subject      string `json:"subject"`
+	Page            int    `json:"page"`
+	PageSize        int    `json:"pageSize"`
+	Keyword         string `json:"keyword"`
+	Url             string `json:"url"`
+	Title           string `json:"title"`
+	Description     string `json:"description"`
+	CoverImage      string `json:"coverImage"`
+	Subject         string `json:"subject"`
+	ResourceType    string `json:"resourceType"`
+	Collection      string `json:"collection"`
+	CreateBy        string `json:"createBy"`
+	CreateTime      string `json:"createTime"`
+	UpdateBy        string `json:"updateBy"`
+	UpdateTime      string `json:"updateTime"`
+	Remark          string `json:"remark"`
+	Status          *int64 `json:"status"`
+	DelFlag         *int64 `json:"delFlag"`
+	CreateTimeStart string `json:"createTimeStart"`
+	CreateTimeEnd   string `json:"createTimeEnd"`
+}
+
+// BookmarkResourceTypeCount is one row of the resource type distribution.
+type BookmarkResourceTypeCount struct {
 	ResourceType string `json:"resourceType"`
-	Collection   string `json:"collection"`
-	CreateBy     string `json:"createBy"`
-	CreateTime   string `json:"createTime"`
-	UpdateBy     string `json:"updateBy"`
-	UpdateTime   string `json:"updateTime"`
-	Remark       string `json:"remark"`
+	Count        int64  `json:"count"`
+}
+
+// BookmarkStats aggregates the current filter in one response.
+// Enabled means status=1 and del_flag=0; every other row counts as disabled.
+type BookmarkStats struct {
+	Total         int64                       `json:"total"`
+	Enabled       int64                       `json:"enabled"`
+	Disabled      int64                       `json:"disabled"`
+	RecentCount   int64                       `json:"recentCount"`
+	RecentDays    int                         `json:"recentDays"`
+	ResourceTypes []BookmarkResourceTypeCount `json:"resourceTypes"`
 }
 
 // BookmarkPage is a paginated list result.

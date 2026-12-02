@@ -44,6 +44,47 @@ func (r *repository) list(filter BookmarkFilter) (BookmarkPage, error) {
 	return BookmarkPage{Items: items, Total: total, Page: filter.Page, PageSize: filter.PageSize}, nil
 }
 
+func (r *repository) stats(filter BookmarkFilter, recentDays int) (BookmarkStats, error) {
+	where, args := bookmarkWhere(filter)
+	summaryRows, err := r.conn.Query(`SELECT count(*) AS total, COALESCE(SUM(CASE WHEN status = 1 AND del_flag = 0 THEN 1 ELSE 0 END), 0) AS enabled FROM public.ptmj_bookmark `+where, args...)
+	if err != nil {
+		return BookmarkStats{}, err
+	}
+	stats := BookmarkStats{RecentDays: recentDays, ResourceTypes: make([]BookmarkResourceTypeCount, 0)}
+	if len(summaryRows) > 0 {
+		stats.Total = toInt64(summaryRows[0]["total"])
+		stats.Enabled = toInt64(summaryRows[0]["enabled"])
+	}
+	stats.Disabled = stats.Total - stats.Enabled
+
+	recentWhere := where
+	if recentWhere == "" {
+		recentWhere = "WHERE create_time >= ?"
+	} else {
+		recentWhere += " AND create_time >= ?"
+	}
+	recentArgs := append(append([]interface{}{}, args...), time.Now().AddDate(0, 0, -recentDays).Format("2006-01-02 15:04:05"))
+	recentRows, err := r.conn.Query(`SELECT count(*) AS count FROM public.ptmj_bookmark `+recentWhere, recentArgs...)
+	if err != nil {
+		return BookmarkStats{}, err
+	}
+	if len(recentRows) > 0 {
+		stats.RecentCount = toInt64(recentRows[0]["count"])
+	}
+
+	typeRows, err := r.conn.Query(`SELECT COALESCE(NULLIF(resource_type, ''), 'other') AS resource_type, count(*) AS count FROM public.ptmj_bookmark `+where+` GROUP BY COALESCE(NULLIF(resource_type, ''), 'other') ORDER BY count DESC, resource_type ASC`, args...)
+	if err != nil {
+		return BookmarkStats{}, err
+	}
+	for _, row := range typeRows {
+		stats.ResourceTypes = append(stats.ResourceTypes, BookmarkResourceTypeCount{
+			ResourceType: toString(row["resource_type"]),
+			Count:        toInt64(row["count"]),
+		})
+	}
+	return stats, nil
+}
+
 func bookmarkWhere(filter BookmarkFilter) (string, []interface{}) {
 	conditions := make([]string, 0, 4)
 	args := make([]interface{}, 0, 4)
@@ -98,6 +139,22 @@ func bookmarkWhere(filter BookmarkFilter) (string, []interface{}) {
 	if filter.Remark != "" {
 		conditions = append(conditions, `CAST(remark AS TEXT) ILIKE ?`)
 		args = append(args, "%"+filter.Remark+"%")
+	}
+	if filter.Status != nil {
+		conditions = append(conditions, `status = ?`)
+		args = append(args, *filter.Status)
+	}
+	if filter.DelFlag != nil {
+		conditions = append(conditions, `del_flag = ?`)
+		args = append(args, *filter.DelFlag)
+	}
+	if filter.CreateTimeStart != "" {
+		conditions = append(conditions, `create_time >= ?`)
+		args = append(args, filter.CreateTimeStart)
+	}
+	if filter.CreateTimeEnd != "" {
+		conditions = append(conditions, `create_time < ?`)
+		args = append(args, filter.CreateTimeEnd)
 	}
 	if len(conditions) == 0 {
 		return "", args
