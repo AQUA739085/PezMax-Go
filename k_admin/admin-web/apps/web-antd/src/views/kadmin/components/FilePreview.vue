@@ -192,17 +192,25 @@ async function loadText(url: string) {
     clearTimeout(timer);
     if (textController === controller) {
       textLoading.value = false;
+      stopSlowTimer();
     }
   }
+}
+
+function handlePreviewLoaded() {
+  stopSlowTimer();
 }
 
 async function load() {
   reset();
   const url = props.fileUrl ?? '';
   if (kind.value === 'unsupported' || !url) return;
-  startSlowTimer();
+  // 图片由浏览器直接加载，不显示慢加载提示，避免加载完成后仍残留提示。
+  if (kind.value !== 'image') {
+    startSlowTimer();
+  }
   await probeSize(url);
-  if (oversize.value) return;
+  if (oversize.value || probeHttpError.value) return;
   if (kind.value === 'text') {
     await loadText(url);
   }
@@ -279,6 +287,7 @@ onBeforeUnmount(reset);
         :file-name="fileName"
         :file-url="fileUrl"
         :height="540"
+        @loaded="handlePreviewLoaded"
       />
       <div v-if="slowHint" class="file-preview-slow">
         加载较慢，可下载后查看

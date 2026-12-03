@@ -41,6 +41,8 @@ const props = withDefaults(
   },
 );
 
+const emit = defineEmits<{ loaded: [] }>();
+
 const page = defineModel<number>('page', { default: 1 });
 
 const kind = computed(() => previewKindOf(props.fileFormat));
@@ -106,8 +108,12 @@ async function loadDocument(url: string) {
       rangeChunkSize: 128 * 1024,
     });
     pdfDoc = await loadingTask.promise;
-    pdfPages.value = pdfDoc.numPages;
+    const doc = pdfDoc;
+    pdfPages.value = doc.numPages;
     await renderCurrentPage();
+    if (pdfDoc === doc) {
+      emit('loaded');
+    }
   } catch (error) {
     // 切换文件/组件卸载触发的中断不算错误
     if (!loadingTask) return;
