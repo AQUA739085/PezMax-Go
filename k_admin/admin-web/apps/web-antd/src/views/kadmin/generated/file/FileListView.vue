@@ -196,7 +196,10 @@ function sameQuery(a: Record<string, string>, b: Record<string, string>) {
   );
 }
 
-/** 返回 true 表示触发了路由跳转，页面会重挂载并自动拉取。 */
+/**
+ * 筛选条件同步到地址栏。路由以 path 作为标签页 key，query 变化不会重挂载
+ * 组件，也不会新增标签页，因此调用方需要主动拉取数据。
+ */
 function syncQuery() {
   const query: Record<string, string> = {};
   const textFields: Record<string, string> = {
@@ -221,11 +224,9 @@ function syncQuery() {
     query.sortBy = sortBy.value;
     query.sortOrder = sortOrder.value;
   }
-  if (sameQuery(query, normalizeQuery(route.query))) {
-    return false;
+  if (!sameQuery(query, normalizeQuery(route.query))) {
+    void router.replace({ query });
   }
-  void router.replace({ query });
-  return true;
 }
 
 function buildListFilters(): FileFilters {
@@ -273,7 +274,8 @@ function search() {
     return;
   }
   page.value = 1;
-  if (!syncQuery()) void fetchList();
+  syncQuery();
+  void fetchList();
 }
 
 function resetSearch() {
@@ -290,7 +292,8 @@ function resetSearch() {
   page.value = 1;
   sortBy.value = 'fileId';
   sortOrder.value = 'desc';
-  if (!syncQuery()) void fetchList();
+  syncQuery();
+  void fetchList();
 }
 
 const columns = computed(() =>
@@ -393,7 +396,8 @@ function handleTableChange(
   pageSize.value = nextPageSize;
   sortBy.value = nextSortBy;
   sortOrder.value = nextSortOrder;
-  if (!syncQuery()) void fetchList();
+  syncQuery();
+  void fetchList();
 }
 
 const previewOpen = ref(false);
