@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/GoAdminGroup/go-admin/internal/kadmin/transport/httpx"
 	"github.com/GoAdminGroup/go-admin/modules/db"
@@ -66,11 +67,45 @@ type handler struct {
 // @Param page query int false "页码"
 // @Param pageSize query int false "每页数量"
 // @Param keyword query string false "关键词"
+// @Param status query int false "书签状态：0-未审核，1-通过，2-未通过，3-被举报"
+// @Param delFlag query int false "删除标记：0-未删除，1-已删除"
+// @Param createTimeStart query string false "创建时间起（YYYY-MM-DD，含）"
+// @Param createTimeEnd query string false "创建时间止（YYYY-MM-DD，含）"
+// @Param stats query int false "置 1 时返回统计聚合而不是列表"
+// @Param recentDays query int false "统计最近 N 天新增，默认 7"
 // @Success 200 {object} object
+// @Failure 400 {object} object
 // @Failure 401 {object} object
 // @Failure 403 {object} object
 // @Router /bookmarks [get]
 func (h *handler) list(c *gin.Context) {
+	filter, err := parseBookmarkListFilter(c)
+	if err != nil {
+		httpx.Fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(c.Query("stats")) == "1" {
+		recentDays := positiveInt(c.Query("recentDays"), 7)
+		if recentDays > 365 {
+			recentDays = 365
+		}
+		stats, err := h.repo.stats(filter, recentDays)
+		if err != nil {
+			httpx.Fail(c, http.StatusInternalServerError, err.Error())
+			return
+		}
+		httpx.Success(c, stats)
+		return
+	}
+	page, err := h.repo.list(filter)
+	if err != nil {
+		httpx.Fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	httpx.Success(c, page)
+}
+
+func parseBookmarkListFilter(c *gin.Context) (BookmarkFilter, error) {
 	filter := BookmarkFilter{
 		Page:         positiveInt(c.Query("page"), 1),
 		PageSize:     positiveInt(c.Query("pageSize"), 20),
@@ -91,12 +126,74 @@ func (h *handler) list(c *gin.Context) {
 	if filter.PageSize > 100 {
 		filter.PageSize = 100
 	}
-	page, err := h.repo.list(filter)
+	status, err := optionalFilterInt(c.Query("status"), "status")
 	if err != nil {
-		httpx.Fail(c, http.StatusInternalServerError, err.Error())
-		return
+		return BookmarkFilter{}, err
 	}
-	httpx.Success(c, page)
+	delFlag, err := optionalFilterInt(c.Query("delFlag"), "delFlag")
+	if err != nil {
+		return BookmarkFilter{}, err
+	}
+	start, end, err := bookmarkDayRange(c.Query("createTimeStart"), c.Query("createTimeEnd"))
+	if err != nil {
+		return BookmarkFilter{}, err
+	}
+	filter.Status = status
+	filter.DelFlag = delFlag
+	filter.CreateTimeStart = start
+	filter.CreateTimeEnd = end
+	return filter, nil
+}
+
+func optionalFilterInt(value, field string) (*int64, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, nil
+	}
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || parsed < 0 {
+		return nil, fmt.Errorf("%s 必须是非负整数", field)
+	}
+	return &parsed, nil
+}
+
+func bookmarkDayRange(startText, endText string) (string, string, error) {
+	startText = strings.TrimSpace(startText)
+	endText = strings.TrimSpace(endText)
+	if startText == "" && endText == "" {
+		return "", "", nil
+	}
+	parse := func(value string) (time.Time, error) {
+		parsed, err := time.Parse("2006-01-02", value)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("创建时间格式必须为 YYYY-MM-DD")
+		}
+		return parsed, nil
+	}
+	var start, end time.Time
+	var err error
+	if startText != "" {
+		if start, err = parse(startText); err != nil {
+			return "", "", err
+		}
+	}
+	if endText != "" {
+		if end, err = parse(endText); err != nil {
+			return "", "", err
+		}
+	}
+	if !start.IsZero() && !end.IsZero() && start.After(end) {
+		return "", "", fmt.Errorf("创建时间起不能晚于止")
+	}
+	startValue := ""
+	if !start.IsZero() {
+		startValue = start.Format("2006-01-02 15:04:05")
+	}
+	endValue := ""
+	if !end.IsZero() {
+		endValue = end.AddDate(0, 0, 1).Format("2006-01-02 15:04:05")
+	}
+	return startValue, endValue, nil
 }
 
 // swaggerGetBookmark documents GET /bookmarks/{id}.

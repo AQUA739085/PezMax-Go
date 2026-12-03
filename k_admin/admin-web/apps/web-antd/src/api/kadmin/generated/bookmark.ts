@@ -51,9 +51,42 @@ export interface BookmarkFilters {
   collection?: string;
   createBy?: string;
   createTime?: string;
+  createTimeStart?: string;
+  createTimeEnd?: string;
   updateBy?: string;
   updateTime?: string;
   remark?: string;
+  status?: number;
+  delFlag?: number;
+}
+
+export interface BookmarkStatsFilters {
+  createBy?: string;
+  createTimeStart?: string;
+  createTimeEnd?: string;
+  delFlag?: number;
+  description?: string;
+  keyword?: string;
+  resourceType?: string;
+  subject?: string;
+  title?: string;
+  url?: string;
+  status?: number;
+  recentDays?: number;
+}
+
+export interface BookmarkResourceTypeCount {
+  resourceType: string;
+  count: number;
+}
+
+export interface BookmarkStats {
+  total: number;
+  enabled: number;
+  disabled: number;
+  recentCount: number;
+  recentDays: number;
+  resourceTypes: BookmarkResourceTypeCount[];
 }
 
 export interface PageResult<T> {
@@ -76,6 +109,13 @@ function queryString<T extends object>(filters: T) {
 
 export function getBookmarkList(filters: BookmarkFilters = {}) {
   return request<PageResult<Bookmark>>(`/api/bookmarks${queryString(filters)}`);
+}
+
+export function getBookmarkStats(filters: BookmarkStatsFilters = {}) {
+  const { recentDays = 7, ...rest } = filters;
+  return request<BookmarkStats>(
+    `/api/bookmarks${queryString({ ...rest, recentDays, stats: 1 })}`,
+  );
 }
 
 export function getBookmark(id: number) {
