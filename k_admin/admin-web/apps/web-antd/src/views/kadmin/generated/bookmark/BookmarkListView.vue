@@ -274,14 +274,15 @@ function sameQuery(a: Record<string, string>, b: Record<string, string>) {
   );
 }
 
-/** 返回 true 表示触发了路由跳转，页面会重挂载并自动拉取。 */
+/**
+ * 筛选条件同步到地址栏。路由以 path 作为标签页 key，query 变化不会重挂载
+ * 组件，也不会新增标签页，因此调用方需要主动拉取数据。
+ */
 function syncQuery() {
   const query = buildQuery();
-  if (sameQuery(query, normalizeQuery(route.query))) {
-    return false;
+  if (!sameQuery(query, normalizeQuery(route.query))) {
+    void router.replace({ query });
   }
-  void router.replace({ query });
-  return true;
 }
 
 function queryString(key: string) {
@@ -366,7 +367,8 @@ function refreshAll() {
 
 function search() {
   page.value = 1;
-  if (!syncQuery()) refreshAll();
+  syncQuery();
+  refreshAll();
 }
 
 function resetSearch() {
@@ -393,11 +395,13 @@ function resetSearch() {
 function handleTableChange(paginationValue: TablePagination) {
   page.value = paginationValue.current ?? 1;
   pageSize.value = paginationValue.pageSize ?? 20;
-  if (!syncQuery()) void fetchList();
+  syncQuery();
+  void fetchList();
 }
 
 function handleRecentDaysChange() {
-  if (!syncQuery()) void fetchStats();
+  syncQuery();
+  void fetchStats();
 }
 
 const detailOpen = ref(false);

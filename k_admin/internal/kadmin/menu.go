@@ -289,6 +289,12 @@ func applyExternalLinkTarget(menus []vbenMenu, target string) {
 	}
 }
 
+// pathKeyedMenuURIs lists list pages whose URL query only carries filter state.
+// Keying their tabs on the path avoids one persisted tab per filter change.
+var pathKeyedMenuURIs = map[string]struct{}{
+	"/bookmarks": {},
+}
+
 func (m menuItem) toVbenMenu(children []vbenMenu) vbenMenu {
 	component := m.pageComponent()
 	path, iframeSrc := menuPath(m)
@@ -300,6 +306,9 @@ func (m menuItem) toVbenMenu(children []vbenMenu) vbenMenu {
 	meta := map[string]interface{}{
 		"title": m.Title,
 		"order": m.Order,
+	}
+	if _, ok := pathKeyedMenuURIs[normalizeMenuURI(m.URI)]; ok {
+		meta["fullPathKey"] = false
 	}
 	if hasBinding {
 		for key, value := range binding.Meta {
